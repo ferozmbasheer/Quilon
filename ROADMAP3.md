@@ -1592,9 +1592,13 @@ they should land before ported programs start relying on them:
   syscall in `errno_default()`), and the libc syscall stubs refresh the global
   `errno` whenever a call returns -1. Remaining: set precise errnos at call
   sites (e.g. EISDIR, EACCES, EROFS on ext2) instead of the per-syscall default.
-- **Per-process fd tables** with a refcounted open-file-description table,
-  real fd inheritance on fork/exec, and a general `dup2` (today `dup2` only
-  accepts fds 0–2). Removes the `owns_std_fds` workaround.
+- **Per-process fd tables** — ✓ *done (2026-12).* `process_t.fdmap[32]` maps
+  user fds (numbered from 3, per process) to the global open-file table, which
+  is now refcounted (`vfs_ref`; `vfs_close` frees at 0). fork/clone copy the
+  table, plain exec inherits fds 0–2, `exec_redir` *moves* the named fds to the
+  child, `dup2` is general (any fd 0–31), and exit closes everything.
+  `stdin_fd`/`stdout_fd`/`owns_std_fds` are gone. Still global: the 32-slot
+  open-file table itself.
 - **Per-process cwd** — `vfs_cwd` is one global.
 - **A writable root.** ext2 is read-only, so on an ext2 boot an editor cannot
   save and TinyCC cannot write output. Either do 17.2/17.3 on the FAT16 image

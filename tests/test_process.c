@@ -490,24 +490,44 @@ static void test_reap_keeps_space_shared_by_threads(void)
     ASSERT_EQ(process_test_released_cr3[0], 0x30000u, "the shared space");
 }
 
-static void test_exit_closes_owned_fds_only(void)
+static void test_exit_closes_all_fds(void)
 {
     lifecycle_reset();
     process_t *parent = process_create("wm", 0, 0x10000);
-    process_t *owner  = spawn(parent, "sh1", 0x20000);
-    owner->stdin_fd = 5; owner->stdout_fd = 6; owner->owns_std_fds = 1;
-    process_t *heir   = spawn(parent, "sh2", 0x21000);
-    heir->stdin_fd = 5; heir->stdout_fd = 6; heir->owns_std_fds = 0;
+    process_t *child  = spawn(parent, "sh1", 0x20000);
+    child->fdmap[0] = 5; child->fdmap[1] = 6; child->fdmap[4] = 9;
 
-    process_mark_exited(heir, 0);
-    ASSERT_EQ(process_test_closed_count, 0,
-              "an inheriting child must not close its ancestor's pipes");
-    process_mark_exited(owner, 0);
-    ASSERT_EQ(process_test_closed_count, 2, "the owner closes both of its pipe ends");
-    ASSERT_EQ(process_test_closed_fds[0], 5, "stdin pipe closed");
-    ASSERT_EQ(process_test_closed_fds[1], 6, "stdout pipe closed");
-    ASSERT_EQ(owner->stdin_fd, -1, "fd overrides cleared");
-    ASSERT_EQ(owner->owns_std_fds, 0, "ownership cleared");
+    process_mark_exited(child, 0);
+    ASSERT_EQ(process_test_closed_count, 3, "every open fd reference is dropped");
+    ASSERT_EQ(process_test_closed_fds[0], 5, "fd 0 closed");
+    ASSERT_EQ(process_test_closed_fds[1], 6, "fd 1 closed");
+    ASSERT_EQ(process_test_closed_fds[2], 9, "fd 4 closed");
+    ASSERT_EQ(child->fdmap[0], -1, "table cleared");
+}
+
+static void test_fd_table(void)
+{
+    lifecycle_reset();
+    process_test_ref_count = 0;
+    process_t *a = process_create("a", 0, 0x10000);
+    process_t *b = process_create("b", 0, 0x20000);
+
+    ASSERT_EQ(process_fd_install(a, 7), 3, "first user fd is 3");
+    ASSERT_EQ(process_fd_install(a, 8), 4, "next is 4");
+    ASSERT_EQ(process_fd_get(a, 3), 7, "fd 3 maps to the global fd");
+    ASSERT_EQ(process_fd_get(b, 3), -1, "another process does not see it");
+    ASSERT_EQ(process_fd_get(a, 99), -1, "out-of-range fd is invalid");
+
+    a->fdmap[3] = -1;
+    ASSERT_EQ(process_fd_install(a, 10), 3, "lowest free fd is reused");
+
+    a->fdmap[1] = 6;
+    process_fd_inherit(b, a, PROC_MAX_FDS);
+    ASSERT_EQ(process_test_ref_count, 3, "inherit takes a reference per open fd");
+    ASSERT_EQ(process_fd_get(b, 1), 6, "child sees the inherited fd");
+
+    for (int i = 0; i < PROC_MAX_FDS; i++) a->fdmap[i] = 100 + i;
+    ASSERT_EQ(process_fd_install(a, 1), -1, "a full table fails");
 }
 
 static void test_exit_wakes_blocked_parent(void)
@@ -729,7 +749,9 @@ int main(void)
     /* Exit / reap lifecycle (REVIEW.md C, D, E) */
     RUN_SUITE(test_reap_releases_address_space);
     RUN_SUITE(test_reap_keeps_space_shared_by_threads);
-    RUN_SUITE(test_exit_closes_owned_fds_only);
+    RUN_SUITE(test_exit_closes_all_fds);
+    RUN_SUITE(test_fd_table);
+    RUN_SUITE(test_fd_table);
     RUN_SUITE(test_exit_wakes_blocked_parent);
     RUN_SUITE(test_exit_orphans_and_reaps_children);
     RUN_SUITE(test_orphan_sweep_spares_waitable_zombies);

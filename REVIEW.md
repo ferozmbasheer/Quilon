@@ -220,7 +220,7 @@ locals reachable from a syscall are ~280 bytes (network buffers are static).
 
 ## Architecture
 
-- **Per-process fd tables** — per-process fd → global open-file-description
+- **Per-process fd tables** *(done 2026-12, see ROADMAP3 17.0.2)* — per-process fd → global open-file-description
   table with refcounts. The real fix for E; removes the
   `stdin_fd`/`stdout_fd`/`owns_std_fds` workaround and gives ported programs
   real fd inheritance and `dup2`.

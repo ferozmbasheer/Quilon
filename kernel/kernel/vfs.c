@@ -223,6 +223,7 @@ int vfs_open(const char *path)
         return -1;
     }
     node.in_use = 1;
+    node.refs   = 1;
     node.offset = 0;
     fd_table[idx] = node;
     vfs_unlock();
@@ -309,6 +310,13 @@ int vfs_close(int fd)
     if (idx < 0) { vfs_unlock(); return -1; }
 
     vfs_node_t *node = &fd_table[idx];
+
+    /* Shared open file (fork / dup2): only the last close tears it down. */
+    if (node->refs > 1) {
+        node->refs--;
+        vfs_unlock();
+        return 0;
+    }
 
 #ifdef __is_kernel
     if (node->is_pipe) {
@@ -583,6 +591,7 @@ int vfs_pipe(int fds[2])
     /* Initialise read end. */
     vfs_node_t *r    = &fd_table[rslot];
     r->in_use        = 1;
+    r->refs          = 1;
     r->is_pipe       = 1;
     r->pipe_write_end = 0;
     r->pipe_idx      = (uint8_t)pipe_idx;
@@ -592,6 +601,7 @@ int vfs_pipe(int fds[2])
     /* Initialise write end. */
     vfs_node_t *w    = &fd_table[wslot];
     w->in_use        = 1;
+    w->refs          = 1;
     w->is_pipe       = 1;
     w->pipe_write_end = 1;
     w->pipe_idx      = (uint8_t)pipe_idx;
@@ -606,6 +616,16 @@ int vfs_pipe(int fds[2])
     (void)fds;
     return -1;
 #endif
+}
+
+int vfs_ref(int fd)
+{
+    vfs_lock();
+    int idx = fd_to_idx(fd);
+    if (idx < 0 || fd_table[idx].refs == 255) { vfs_unlock(); return -1; }
+    fd_table[idx].refs++;
+    vfs_unlock();
+    return 0;
 }
 
 vfs_node_t *vfs_node_for_fd(int fd)
@@ -626,6 +646,7 @@ int vfs_socket(int type)
 
     vfs_node_t node = {0};
     node.in_use    = 1;
+    node.refs      = 1;
     node.is_socket = 1;
     node.sock_type = (uint8_t)type;
     fd_table[idx]  = node;

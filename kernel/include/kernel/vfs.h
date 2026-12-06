@@ -86,6 +86,8 @@ typedef struct {
     uint32_t  size;           /* file size in bytes                              */
     uint8_t   type;           /* VFS_TYPE_FILE or VFS_TYPE_DIR                   */
     uint8_t   in_use;         /* 1 = slot occupied, 0 = free                     */
+    uint8_t   refs;           /* open-file-description refcount: per-process fd
+                               * tables share a slot; vfs_close frees at 0        */
     uint32_t  offset;         /* current byte position for reads/writes          */
     uint32_t  dir_sector;     /* LBA of the sector holding this file's dir entry */
     uint8_t   dir_entry_idx;  /* index of the dir entry within that sector       */
@@ -170,6 +172,12 @@ int  vfs_socket(int type);
  * Kernel build only.
  */
 vfs_node_t *vfs_node_for_fd(int fd);
+
+/*
+ * vfs_ref -- add a reference to the open file `fd` (fork / dup2 / exec_redir
+ * sharing).  Each reference is dropped by one vfs_close().  0 or -1 if invalid.
+ */
+int vfs_ref(int fd);
 
 /* VFS lock introspection (REVIEW.md F) -- for host tests: is the lock held
  * right now, and how many times was it taken while already held (nested or

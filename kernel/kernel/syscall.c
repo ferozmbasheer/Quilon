@@ -239,6 +239,25 @@ static int copyout(uint32_t udst, const void *ksrc, uint32_t len)
  * handlers still return a bare -1; this classifies the failure by syscall so
  * user libc can expose a meaningful errno.  Refine per call site over time. */
 #ifdef __is_kernel
+/* user fd -> global open-file fd (-1 = closed, or console for fds 0..2).
+ * With no process context (ring-0 boot) the fd is used as-is. */
+static int ufd_global(int ufd)
+{
+    if (!current_process) return ufd;
+    return process_fd_get(current_process, ufd);
+}
+
+/* Give the calling process a user fd for a freshly opened global fd g.
+ * Returns the user fd, or -1 (and drops g) if the table is full. */
+static int ufd_install(int g)
+{
+    if (g < 0) return -1;
+    if (!current_process) return g;
+    int u = process_fd_install(current_process, g);
+    if (u < 0) vfs_close(g);
+    return u;
+}
+
 static int errno_default(uint32_t sysno)
 {
     switch (sysno) {
@@ -295,8 +314,9 @@ void syscall_handler(syscall_regs_t *regs)
         if ((regs->ebx == FD_STDOUT || regs->ebx == FD_STDERR) &&
             buf != NULL) {
 #ifdef __is_kernel
-            if (current_process && current_process->stdout_fd >= 0) {
-                ret = (uint32_t)vfs_write(current_process->stdout_fd, buf, len);
+            int wg = ufd_global((int)regs->ebx);
+            if (current_process && wg >= 0) {
+                ret = (uint32_t)vfs_write(wg, buf, len);
             } else if (current_process &&
                        (int)current_process->pid == gfx_owner_pid) {
                 /* The graphics owner (WM) is compositing the shadow buffer that
@@ -318,7 +338,8 @@ void syscall_handler(syscall_regs_t *regs)
 #ifdef __is_kernel
         } else if ((int)regs->ebx >= VFS_FD_BASE && buf != NULL) {
             /* Forward file-descriptor writes to the VFS layer (§8.1). */
-            ret = (uint32_t)vfs_write((int)regs->ebx, buf, len);
+            int wg = ufd_global((int)regs->ebx);
+            ret = wg >= 0 ? (uint32_t)vfs_write(wg, buf, len) : (uint32_t)-1;
 #endif
         } else {
             ret = 0;
@@ -398,7 +419,7 @@ void syscall_handler(syscall_regs_t *regs)
 #ifdef __is_kernel
         const char *path = (const char *)(uintptr_t)regs->ebx;
         if (!uap_str_ok(regs->ebx)) { ret = (uint32_t)-1; break; }
-        ret = (uint32_t)vfs_open(path);
+        ret = (uint32_t)ufd_install(vfs_open(path));
 #else
         ret = (uint32_t)-1;   /* filesystem not available in host build */
 #endif
@@ -425,8 +446,9 @@ void syscall_handler(syscall_regs_t *regs)
         /* Reject a destination buffer that is not writable user memory. */
         if (!uap_ok((uint32_t)(uintptr_t)buf, len, 1)) { ret = (uint32_t)-1; break; }
         if ((int)regs->ebx == FD_STDIN) {
-            if (current_process && current_process->stdin_fd >= 0) {
-                ret = (uint32_t)vfs_read(current_process->stdin_fd, buf, len);
+            int rg = ufd_global(FD_STDIN);
+            if (current_process && rg >= 0) {
+                ret = (uint32_t)vfs_read(rg, buf, len);
             } else {
                 /* Interruptible: Ctrl-C / kill readies a process blocked
                  * here, and it must return so signal_dispatch() runs. */
@@ -437,7 +459,8 @@ void syscall_handler(syscall_regs_t *regs)
                 ret = n ? n : (uint32_t)-1;
             }
         } else {
-            ret = (uint32_t)vfs_read((int)regs->ebx, buf, len);
+            int rg = ufd_global((int)regs->ebx);
+            ret = rg >= 0 ? (uint32_t)vfs_read(rg, buf, len) : (uint32_t)-1;
         }
 #else
         ret = (uint32_t)-1;
@@ -462,16 +485,15 @@ void syscall_handler(syscall_regs_t *regs)
         if (!buf || len == 0) { ret = (uint32_t)-1; break; }
         if (!uap_ok((uint32_t)(uintptr_t)buf, len, 1)) { ret = (uint32_t)-1; break; }
 
-        if ((int)regs->ebx == FD_STDIN && !(current_process &&
-                                            current_process->stdin_fd >= 0)) {
+        if ((int)regs->ebx == FD_STDIN && ufd_global(FD_STDIN) < 0) {
             /* Raw keyboard: drain only what is already buffered. */
             uint32_t n = 0;
             while (n < len && keyboard_available())
                 buf[n++] = keyboard_getchar();
             ret = n;
         } else {
-            int fd = ((int)regs->ebx == FD_STDIN)
-                     ? current_process->stdin_fd : (int)regs->ebx;
+            int fd = ufd_global((int)regs->ebx);
+            if (fd < 0) { ret = (uint32_t)-1; break; }
             int avail = vfs_readable(fd);
             if (avail <= 0) { ret = 0; break; }   /* nothing ready */
             if (len > (uint32_t)avail) len = (uint32_t)avail;
@@ -490,7 +512,11 @@ void syscall_handler(syscall_regs_t *regs)
      * ------------------------------------------------------------------------ */
     case SYS_CLOSE: {
 #ifdef __is_kernel
-        ret = (uint32_t)vfs_close((int)regs->ebx);
+        int ufd = (int)regs->ebx;
+        int g   = ufd_global(ufd);
+        if (g < 0) { ret = (uint32_t)-1; break; }
+        if (current_process) current_process->fdmap[ufd] = -1;
+        ret = (uint32_t)vfs_close(g);
 #else
         ret = (uint32_t)-1;
 #endif
@@ -588,8 +614,16 @@ void syscall_handler(syscall_regs_t *regs)
          * own stdin/stdout (the single-threaded loop keeps reading the real
          * keyboard).  -1 means "inherit / none". */
         int redir = (regs->eax == SYS_EXEC_REDIR);
-        int in_fd  = redir ? (int)regs->ecx : -2;   /* -2 = inherit */
-        int out_fd = redir ? (int)regs->edx : -2;
+        int in_u   = redir ? (int)regs->ecx : -1;   /* caller's user fds */
+        int out_u  = redir ? (int)regs->edx : -1;
+        int in_fd  = -1, out_fd = -1;               /* global fds        */
+        if (redir) {
+            in_fd  = in_u  >= 0 ? ufd_global(in_u)  : -1;
+            out_fd = out_u >= 0 ? ufd_global(out_u) : -1;
+            if ((in_u >= 0 && in_fd < 0) || (out_u >= 0 && out_fd < 0)) {
+                ret = (uint32_t)-1; break;          /* not open in the caller */
+            }
+        }
 
         /* 1. Allocate a new page directory (kernel half shared). */
         uint32_t *child_pd = paging_create_address_space();
@@ -624,19 +658,25 @@ void syscall_handler(syscall_regs_t *regs)
 
         /* 5. Wire up the child's stdin/stdout. */
         if (redir) {
-            /* exec_redir explicitly hands these pipe fds to the child, which
-             * becomes their owner and closes them on exit. */
-            _child->stdin_fd     = in_fd;
-            _child->stdout_fd    = out_fd;
-            _child->owns_std_fds = 1;
+            /* exec_redir MOVES the named fds from the caller to the child
+             * (callers rely on not closing them afterwards): the child gets
+             * its own reference as fd 0 / 1 / 2, then the caller's are
+             * dropped. */
+            if (in_fd >= 0)  { vfs_ref(in_fd);  _child->fdmap[0] = in_fd; }
+            if (out_fd >= 0) {
+                vfs_ref(out_fd); _child->fdmap[1] = out_fd;
+                vfs_ref(out_fd); _child->fdmap[2] = out_fd;
+            }
+            if (current_process) {
+                if (in_u >= 0)  { current_process->fdmap[in_u] = -1; vfs_close(in_fd); }
+                if (out_u >= 0 && out_u != in_u) {
+                    current_process->fdmap[out_u] = -1; vfs_close(out_fd);
+                }
+            }
         } else if (current_process) {
-            /* Plain exec INHERITS the spawner's pipe overrides but does NOT own
-             * them -- closing them on exit would break the ancestor that still
-             * uses them (e.g. a grandchild WM exiting must not close the gterm
-             * shell's pipes). */
-            _child->stdin_fd     = current_process->stdin_fd;
-            _child->stdout_fd    = current_process->stdout_fd;
-            _child->owns_std_fds = 0;
+            /* Plain exec inherits the spawner's std fds (0..2) by reference;
+             * the vfs refcount keeps a pipe the ancestor still uses open. */
+            process_fd_inherit(_child, current_process, 3);
         }
 
         ret = _child->pid;
@@ -700,8 +740,7 @@ void syscall_handler(syscall_regs_t *regs)
         }
         fork_child->parent_pid = current_process->pid;
         fork_child->heap_end   = current_process->heap_end;
-        fork_child->stdin_fd   = current_process->stdin_fd;
-        fork_child->stdout_fd  = current_process->stdout_fd;
+        process_fd_inherit(fork_child, current_process, PROC_MAX_FDS);
 
         /* 3.5. Copy VMAs: child inherits parent's address-space layout.
          * VMA flags retain VMA_W even though PTEs are now read-only --
@@ -978,7 +1017,18 @@ void syscall_handler(syscall_regs_t *regs)
             ret = (uint32_t)-1;
             break;
         }
-        ret = (uint32_t)vfs_pipe(fds);
+        int g[2];
+        if (vfs_pipe(g) != 0) { ret = (uint32_t)-1; break; }
+        int u0 = ufd_install(g[0]);
+        if (u0 < 0) { vfs_close(g[1]); ret = (uint32_t)-1; break; }
+        int u1 = ufd_install(g[1]);
+        if (u1 < 0) {
+            if (current_process) current_process->fdmap[u0] = -1;
+            vfs_close(g[0]);
+            ret = (uint32_t)-1; break;
+        }
+        fds[0] = u0; fds[1] = u1;
+        ret = 0;
 #else
         ret = (uint32_t)-1;
 #endif
@@ -1244,9 +1294,10 @@ void syscall_handler(syscall_regs_t *regs)
      * ------------------------------------------------------------------------ */
     case SYS_LSEEK: {
 #ifdef __is_kernel
-        ret = (uint32_t)vfs_lseek((int)regs->ebx,
-                                  (int32_t)regs->ecx,
-                                  (int)regs->edx);
+        int lg = ufd_global((int)regs->ebx);
+        ret = lg >= 0 ? (uint32_t)vfs_lseek(lg, (int32_t)regs->ecx,
+                                            (int)regs->edx)
+                      : (uint32_t)-1;
 #else
         ret = (uint32_t)-1;
 #endif
@@ -1292,7 +1343,7 @@ void syscall_handler(syscall_regs_t *regs)
      *   6. Mark PROC_READY.
      *
      * Without CLONE_VM, a fresh page directory is allocated (clone-as-process).
-     * CLONE_FS and CLONE_FILES are no-ops: cwd and fd tables are already global.
+     * CLONE_FS is a no-op (cwd is global); the child gets a copy of the fd table.
      * ------------------------------------------------------------------------ */
     case SYS_CLONE: {
 #ifdef __is_kernel
@@ -1340,6 +1391,8 @@ void syscall_handler(syscall_regs_t *regs)
         }
 
         thread->parent_pid = current_process->pid;
+        /* Snapshot of the fd table (CLONE_FILES sharing is by reference). */
+        process_fd_inherit(thread, current_process, PROC_MAX_FDS);
 
         if (clone_flags & CLONE_VM) {
             /* Record thread-group membership: all threads share the leader PID. */
@@ -1444,16 +1497,16 @@ void syscall_handler(syscall_regs_t *regs)
     case SYS_DUP2: {
         int oldfd = (int)regs->ebx;
         int newfd = (int)regs->ecx;
-        if (!current_process || oldfd < 0) { ret = (uint32_t)-1; break; }
-        if (newfd == FD_STDIN) {
-            current_process->stdin_fd  = oldfd;
-            ret = 0;
-        } else if (newfd == FD_STDOUT || newfd == FD_STDERR) {
-            current_process->stdout_fd = oldfd;
-            ret = 0;
-        } else {
-            ret = (uint32_t)-1;
-        }
+        if (!current_process || oldfd < 0 || oldfd >= PROC_MAX_FDS ||
+            newfd < 0 || newfd >= PROC_MAX_FDS) { ret = (uint32_t)-1; break; }
+        int og = current_process->fdmap[oldfd];
+        if (og < 0 && oldfd >= 3) { ret = (uint32_t)-1; break; }   /* not open */
+        if (oldfd == newfd) { ret = (uint32_t)newfd; break; }
+        if (og >= 0) vfs_ref(og);              /* console (-1) needs no ref */
+        int ng = current_process->fdmap[newfd];
+        current_process->fdmap[newfd] = og;
+        if (ng >= 0) vfs_close(ng);
+        ret = (uint32_t)newfd;
         break;
     }
 #endif
@@ -1608,7 +1661,7 @@ void syscall_handler(syscall_regs_t *regs)
     case SYS_SOCKET: {
 #ifdef __is_kernel
         if (regs->ebx != AF_INET) { ret = (uint32_t)-1; break; }
-        ret = (uint32_t)vfs_socket((int)regs->ecx);
+        ret = (uint32_t)ufd_install(vfs_socket((int)regs->ecx));
 #else
         ret = (uint32_t)-1;
 #endif
@@ -1621,7 +1674,7 @@ void syscall_handler(syscall_regs_t *regs)
      * ------------------------------------------------------------------------ */
     case SYS_BIND: {
 #ifdef __is_kernel
-        vfs_node_t *n = vfs_node_for_fd((int)regs->ebx);
+        vfs_node_t *n = vfs_node_for_fd(ufd_global((int)regs->ebx));
         if (!n || !n->is_socket) { ret = (uint32_t)-1; break; }
         n->sock_lport = (uint16_t)regs->ecx;
         ret = 0;
@@ -1639,7 +1692,7 @@ void syscall_handler(syscall_regs_t *regs)
      * ------------------------------------------------------------------------ */
     case SYS_CONNECT: {
 #ifdef __is_kernel
-        vfs_node_t *n = vfs_node_for_fd((int)regs->ebx);
+        vfs_node_t *n = vfs_node_for_fd(ufd_global((int)regs->ebx));
         if (!n || !n->is_socket) { ret = (uint32_t)-1; break; }
         n->sock_rip   = regs->ecx;
         n->sock_rport = (uint16_t)regs->edx;
@@ -1663,9 +1716,9 @@ void syscall_handler(syscall_regs_t *regs)
 #ifdef __is_kernel
         uint32_t len = regs->edx;
         if (len == 0 || !uap_ok(regs->ecx, len, 0)) { ret = (uint32_t)-1; break; }
-        vfs_node_t *n = vfs_node_for_fd((int)regs->ebx);
+        vfs_node_t *n = vfs_node_for_fd(ufd_global((int)regs->ebx));
         if (!n || !n->is_socket) { ret = (uint32_t)-1; break; }
-        ret = (uint32_t)vfs_write((int)regs->ebx,
+        ret = (uint32_t)vfs_write(ufd_global((int)regs->ebx),
                                   (const void *)(uintptr_t)regs->ecx, len);
 #else
         ret = (uint32_t)-1;
@@ -1681,9 +1734,9 @@ void syscall_handler(syscall_regs_t *regs)
 #ifdef __is_kernel
         uint32_t len = regs->edx;
         if (len == 0 || !uap_ok(regs->ecx, len, 1)) { ret = (uint32_t)-1; break; }
-        vfs_node_t *n = vfs_node_for_fd((int)regs->ebx);
+        vfs_node_t *n = vfs_node_for_fd(ufd_global((int)regs->ebx));
         if (!n || !n->is_socket) { ret = (uint32_t)-1; break; }
-        ret = (uint32_t)vfs_read((int)regs->ebx,
+        ret = (uint32_t)vfs_read(ufd_global((int)regs->ebx),
                                  (void *)(uintptr_t)regs->ecx, len);
 #else
         ret = (uint32_t)-1;
@@ -1697,7 +1750,7 @@ void syscall_handler(syscall_regs_t *regs)
      * ------------------------------------------------------------------------ */
     case SYS_LISTEN: {
 #ifdef __is_kernel
-        vfs_node_t *n = vfs_node_for_fd((int)regs->ebx);
+        vfs_node_t *n = vfs_node_for_fd(ufd_global((int)regs->ebx));
         if (!n || !n->is_socket || n->sock_type != SOCK_STREAM ||
             n->sock_lport == 0) { ret = (uint32_t)-1; break; }
         ret = (uint32_t)net_tcp_listen(n->sock_lport);
@@ -1714,7 +1767,7 @@ void syscall_handler(syscall_regs_t *regs)
      * ------------------------------------------------------------------------ */
     case SYS_ACCEPT: {
 #ifdef __is_kernel
-        vfs_node_t *n = vfs_node_for_fd((int)regs->ebx);
+        vfs_node_t *n = vfs_node_for_fd(ufd_global((int)regs->ebx));
         if (!n || !n->is_socket || n->sock_type != SOCK_STREAM) {
             ret = (uint32_t)-1; break;
         }
@@ -1937,15 +1990,16 @@ void syscall_handler(syscall_regs_t *regs)
         process_t *me = current_process;
         for (;;) {
             uint32_t mask = 0;
-            if (me->stdin_fd >= 0) {
-                if (vfs_readable(me->stdin_fd) > 0) mask |= WAIT_INPUT_KBD;
+            if (me->fdmap[0] >= 0) {
+                if (vfs_readable(me->fdmap[0]) > 0) mask |= WAIT_INPUT_KBD;
             } else if (keyboard_available()) {
                 mask |= WAIT_INPUT_KBD;
             }
             if (mouse_get_seq() != me->mouse_seq_seen) mask |= WAIT_INPUT_MOUSE;
             for (uint32_t i = 0; i < nfds; i++)
-                if (fds[i] >= 0 &&
-                    (vfs_readable(fds[i]) > 0 || vfs_hung_up(fds[i])))
+                if (process_fd_get(me, fds[i]) >= 0 &&
+                    (vfs_readable(process_fd_get(me, fds[i])) > 0 ||
+                     vfs_hung_up(process_fd_get(me, fds[i]))))
                     mask |= WAIT_INPUT_FD(i);
 
             if (mask || tmo == 0 || signal_pending(me)) { ret = mask; break; }

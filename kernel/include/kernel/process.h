@@ -18,6 +18,7 @@
 #include <kernel/signal.h>   /* NSIG, SIG_DFL -- used in process_t below */
 #include <kernel/vma.h>      /* vma_t, PROC_VMA_MAX -- demand paging (9.2) */
 
+#define PROC_MAX_FDS       32    /* per-process fd table size (user fds)       */
 #define PROCESS_MAX        16    /* maximum concurrent processes               */
 
 /* Per-process kernel stack (REVIEW.md G).  An overflow grows DOWN into the PCB
@@ -119,15 +120,9 @@ typedef struct process {
      */
     uint32_t     heap_end;          /* current program break; 0 = uninitialised */
 
-    int          stdin_fd;            /* override for fd 0: pipe fd or -1     */
-    int          stdout_fd;           /* override for fd 1/2: pipe fd or -1   */
-    int          owns_std_fds;        /* 1 = close stdin/stdout_fd on exit.
-                                       * Set only for a process the fds were
-                                       * explicitly handed to (exec_redir, e.g.
-                                       * the gterm shell).  A plain-exec child
-                                       * that merely INHERITED them must NOT
-                                       * close them -- they belong to an
-                                       * ancestor that is still using them.   */
+    int          fdmap[PROC_MAX_FDS]; /* per-process fd table: user fd -> global
+                                       * open-file fd (vfs), -1 = closed.  For
+                                       * fds 0..2, -1 means the console.      */
 
     /*
      * Signal state (section 6.4).
@@ -379,6 +374,17 @@ extern uint32_t process_test_released_cr3[16];
 extern int      process_test_released_count;
 extern int      process_test_closed_fds[16];
 extern int      process_test_closed_count;
+extern int      process_test_ref_count;
 #endif
+
+/* -- Per-process fd table (ROADMAP3 17.0.2) --------------------------------
+ * p->fdmap[] maps a user fd to a global open-file fd (see vfs.h).  The vfs
+ * refcounts open files, so fork/dup2 share them and the last close frees them. */
+int  process_fd_get(const process_t *p, int ufd);       /* global fd, or -1   */
+int  process_fd_install(process_t *p, int gfd);         /* lowest free >= 3, or -1;
+                                                         * takes over the caller's reference */
+void process_fd_inherit(process_t *child, const process_t *parent, int maxfd);
+                                                        /* copy fds [0,maxfd) + a ref each  */
+void process_fd_close_all(process_t *p);                /* drop every reference */
 
 #endif /* _KERNEL_PROCESS_H */

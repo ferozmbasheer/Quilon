@@ -51,9 +51,7 @@ void process_init(void)
         process_table[i].entry           = 0;
         process_table[i].exit_code       = 0;
         process_table[i].heap_end        = 0;
-        process_table[i].stdin_fd        = -1;
-        process_table[i].stdout_fd       = -1;
-        process_table[i].owns_std_fds    = 0;
+        for (int f = 0; f < PROC_MAX_FDS; f++) process_table[i].fdmap[f] = -1;
         process_table[i].pending_signals = 0;
         process_table[i].name[0]         = '\0';
         for (int s = 0; s < NSIG; s++)
@@ -84,9 +82,8 @@ process_t *process_create(const char *name, uint32_t entry, uint32_t cr3)
         p->cr3             = cr3;
         p->exit_code       = 0;
         p->heap_end        = 0;
-        p->stdin_fd        = -1;
-        p->stdout_fd       = -1;
-        p->owns_std_fds    = 0;
+        for (int f = 0; f < PROC_MAX_FDS; f++) p->fdmap[f] = -1;
+        p->last_errno      = 0;
         p->pending_signals = 0;
         p->fg_child        = -1;
         p->wake_tick       = 0;
@@ -169,6 +166,7 @@ static void release_address_space(uint32_t cr3)
     paging_destroy_address_space((uint32_t *)(uintptr_t)cr3);
 }
 static void close_fd(int fd) { vfs_close(fd); }
+static void ref_fd(int fd)   { vfs_ref(fd); }
 #else
 uint32_t process_test_released_cr3[16];
 int      process_test_released_count;
@@ -180,6 +178,8 @@ static void release_address_space(uint32_t cr3)
         process_test_released_cr3[process_test_released_count] = cr3;
     process_test_released_count++;
 }
+int      process_test_ref_count;
+static void ref_fd(int fd) { (void)fd; process_test_ref_count++; }
 static void close_fd(int fd)
 {
     if (process_test_closed_count < 16)
@@ -187,6 +187,44 @@ static void close_fd(int fd)
     process_test_closed_count++;
 }
 #endif
+
+/* -- Per-process fd table ---------------------------------------------------- */
+
+int process_fd_get(const process_t *p, int ufd)
+{
+    if (!p || ufd < 0 || ufd >= PROC_MAX_FDS) return -1;
+    return p->fdmap[ufd];
+}
+
+int process_fd_install(process_t *p, int gfd)
+{
+    if (!p || gfd < 0) return -1;
+    for (int i = 3; i < PROC_MAX_FDS; i++) {
+        if (p->fdmap[i] < 0) { p->fdmap[i] = gfd; return i; }
+    }
+    return -1;
+}
+
+void process_fd_inherit(process_t *child, const process_t *parent, int maxfd)
+{
+    if (!child || !parent) return;
+    if (maxfd > PROC_MAX_FDS) maxfd = PROC_MAX_FDS;
+    for (int i = 0; i < maxfd; i++) {
+        int g = parent->fdmap[i];
+        if (g >= 0) ref_fd(g);
+        child->fdmap[i] = g;
+    }
+}
+
+void process_fd_close_all(process_t *p)
+{
+    if (!p) return;
+    for (int i = 0; i < PROC_MAX_FDS; i++) {
+        int g = p->fdmap[i];
+        p->fdmap[i] = -1;
+        if (g >= 0) close_fd(g);
+    }
+}
 
 /* -- Kernel-stack guard (REVIEW.md G) --------------------------------------- */
 
@@ -313,18 +351,10 @@ void process_mark_exited(process_t *p, int code)
 {
     if (!p) return;
 
-    /* Close the pipe ends this process OWNS (handed over by exec_redir).  A
-     * plain-exec child merely inherited them from an ancestor still using
-     * them, so it must not close them. */
-    if (p->owns_std_fds) {
-        if (p->stdin_fd >= VFS_FD_BASE)
-            close_fd(p->stdin_fd);
-        if (p->stdout_fd >= VFS_FD_BASE && p->stdout_fd != p->stdin_fd)
-            close_fd(p->stdout_fd);
-    }
-    p->stdin_fd     = -1;
-    p->stdout_fd    = -1;
-    p->owns_std_fds = 0;
+    /* Drop this process's reference to every open file.  The vfs refcount
+     * means a pipe end shared with an ancestor stays open until the last
+     * holder closes it. */
+    process_fd_close_all(p);
 
 #ifdef __is_kernel
     /* If the WM dies -- even by SIGSEGV -- free the screen for a new startx. */

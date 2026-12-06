@@ -609,6 +609,46 @@ static void test_errno(void)
     report("read(bad fd) fails with EBADF", r < 0 && errno == EBADF);
 }
 
+/* 17.0.2: per-process fd tables. */
+static void test_fd_tables(void)
+{
+    /* Every process numbers its fds from 3, and a child cannot use a number
+     * it was never given. */
+    int fd = open("shell.elf");
+    report("open() returns a small per-process fd", fd == 3 || fd == 4 || fd == 5);
+
+    int pid = fork();
+    if (pid == 0) {
+        /* Inherited fd works; an unrelated number does not. */
+        char c;
+        int ok = read(fd, &c, 1) == 1 && read(20, &c, 1) < 0;
+        close(fd);
+        exit(ok ? 0 : 1);
+    }
+    int code = -1;
+    wait(pid, &code);
+    report("fork() child inherits fds and cannot use others", code == 0);
+
+    /* The child's close() dropped only its reference. */
+    char c;
+    report("parent's fd survives the child closing its copy", read(fd, &c, 1) == 1);
+    close(fd);
+    report("close() invalidates the fd", read(fd, &c, 1) < 0);
+
+    /* General dup2: any target fd, shared open file. */
+    int p[2];
+    pipe(p);
+    int d = dup2(p[1], 9);
+    report("dup2() to a non-standard fd works", d == 9);
+    write(9, "x", 1);
+    close(9);
+    close(p[1]);
+    char b;
+    report("data written via the dup'd fd arrives", read(p[0], &b, 1) == 1 && b == 'x');
+    report("EOF once every duplicate is closed", read(p[0], &b, 1) == 0);
+    close(p[0]);
+}
+
 int main(void)
 {
     printf("ktest: kernel regression tests\r\n");
@@ -627,6 +667,7 @@ int main(void)
     test_wait_survives_sibling_fault();
     test_gettime();
     test_errno();
+    test_fd_tables();
 
     if (failures == 0) printf("KTEST: ALL PASS\r\n");
     else               printf("KTEST: %d FAILED\r\n", failures);

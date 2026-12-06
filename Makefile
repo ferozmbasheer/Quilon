@@ -72,6 +72,12 @@ ktest: check-toolchain
 	@SMOKE_KEYS='exec ktest.elf\n' SMOKE_SENTINEL='KTEST: ALL PASS' \
 	    SMOKE_TIMEOUT=$${SMOKE_TIMEOUT:-180} ./tools/smoke_test.sh
 
+# Per-process fd table demo (ROADMAP3 17.0.2): runs user/fddemo in the OS and
+# requires its closing line.  The full narration is in the QEMU log.
+fddemo: check-toolchain
+	@SMOKE_KEYS='exec fddemo.elf\n' SMOKE_SENTINEL='fddemo: ALL OK' \
+	    SMOKE_TIMEOUT=$${SMOKE_TIMEOUT:-60} ./tools/smoke_test.sh
+
 # Keyboard regression (ROADMAP3 17.0.1), typed as real PS/2 scancodes:
 # shifted symbols reach the shell; an arrow key's escape sequence is swallowed
 # by the line editor (not inserted as "[D"); Ctrl-C at the prompt drops the
