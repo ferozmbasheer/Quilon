@@ -18,6 +18,7 @@
  * FAILS (or panics the kernel) on the unfixed code.
  */
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -596,6 +597,18 @@ static void test_gettime(void)
     report("gettime() advances with real time", t1 - t0 >= 1 && t1 - t0 <= 4);
 }
 
+/* 17.0.2: a failed syscall leaves a meaningful errno. */
+static void test_errno(void)
+{
+    errno = 0;
+    int fd = open("/no/such/file");
+    report("open(missing) fails with ENOENT", fd < 0 && errno == ENOENT);
+    errno = 0;
+    char c;
+    int r = read(77, &c, 1);
+    report("read(bad fd) fails with EBADF", r < 0 && errno == EBADF);
+}
+
 int main(void)
 {
     printf("ktest: kernel regression tests\r\n");
@@ -613,6 +626,7 @@ int main(void)
     test_wait_input();
     test_wait_survives_sibling_fault();
     test_gettime();
+    test_errno();
 
     if (failures == 0) printf("KTEST: ALL PASS\r\n");
     else               printf("KTEST: %d FAILED\r\n", failures);

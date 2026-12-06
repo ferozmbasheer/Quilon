@@ -228,6 +228,8 @@ locals reachable from a syscall are ~280 bytes (network buffers are static).
   terminal changes the directory of every process (found while adding F).
 - **errno** — every syscall returns a bare `-1`. Return `-errno` and add an
   `errno` to user libc before Lua / TinyCC start checking it.
+  *Partly done 2026-12:* `SYS_ERRNO` + libc `errno` (per-syscall default codes);
+  precise per-site codes still open.
 - **Retire the dual shell** — the kernel shell (~1.5k lines) and ring-3 shell
   (~1.4k lines) are hand-synced. The ring-3 shell is mature; the kernel shell
   could shrink to a minimal recovery shell.

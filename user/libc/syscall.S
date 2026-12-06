@@ -26,6 +26,14 @@
 
 .section .text
 
+/* After a syscall: if EAX == -1 fetch the kernel's errno (preserves EAX). */
+.macro SYSCHK
+    cmpl  $-1, %eax
+    jne   1f
+    call  __errno_refresh
+1:
+.endm
+
 /* -- write(int fd, const void *buf, int len) -> int -------------------- */
 .global write
 write:
@@ -35,6 +43,7 @@ write:
     movl  12(%esp), %ecx    /* buf */
     movl  16(%esp), %edx    /* len */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -47,6 +56,7 @@ read:
     movl  12(%esp), %ecx    /* buf */
     movl  16(%esp), %edx    /* len */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -60,6 +70,7 @@ read_nonblock:
     movl  12(%esp), %ecx    /* buf */
     movl  16(%esp), %edx    /* len */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -70,6 +81,7 @@ open:
     movl  $4,      %eax     /* SYS_OPEN */
     movl  8(%esp), %ebx     /* path */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -80,6 +92,7 @@ close:
     movl  $6,      %eax     /* SYS_CLOSE */
     movl  8(%esp), %ebx     /* fd */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -88,6 +101,7 @@ close:
 getpid:
     movl  $2, %eax          /* SYS_GETPID */
     int   $0x80
+    SYSCHK
     ret
 
 /* -- exit(int code) -- does not return --------------------------------- */
@@ -96,6 +110,7 @@ exit:
     movl  $3,      %eax     /* SYS_EXIT */
     movl  4(%esp), %ebx     /* exit code */
     int   $0x80
+    SYSCHK
     /* kernel marks process ZOMBIE and yields -- should never reach here */
 .Lexit_spin:
     pause
@@ -108,6 +123,7 @@ sbrk:
     movl  $10,     %eax     /* SYS_SBRK */
     movl  8(%esp), %ebx     /* increment */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -118,6 +134,7 @@ exec:
     movl  $8,      %eax     /* SYS_EXEC */
     movl  8(%esp), %ebx     /* path */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -132,6 +149,7 @@ exec_redir:
     movl  12(%esp), %ecx    /* in_fd */
     movl  16(%esp), %edx    /* out_fd */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -140,6 +158,7 @@ exec_redir:
 fork:
     movl  $9, %eax          /* SYS_FORK */
     int   $0x80
+    SYSCHK
     ret
 
 /* -- wait(int pid, int *exit_code) -> int ------------------------------ */
@@ -151,6 +170,7 @@ wait:
     movl  12(%esp), %ecx    /* exit_code pointer */
     xorl  %edx,     %edx    /* options = 0: block (EDX used to be garbage) */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -165,6 +185,7 @@ wait_nohang:
     movl  12(%esp), %ecx    /* exit_code pointer */
     movl  $1,       %edx    /* WAIT_NOHANG */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -173,6 +194,7 @@ wait_nohang:
 free_pages:
     movl  $53, %eax
     int   $0x80
+    SYSCHK
     ret
 
 /* -- readdir(unsigned int index, dirent_t *out) -> int ----------------- */
@@ -183,6 +205,7 @@ readdir:
     movl  8(%esp),  %ebx    /* index */
     movl  12(%esp), %ecx    /* dirent_t* out */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -193,6 +216,7 @@ create:
     movl  $13,     %eax     /* SYS_CREATE */
     movl  8(%esp), %ebx     /* path */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -203,6 +227,7 @@ fremove:
     movl  $14,     %eax     /* SYS_REMOVE */
     movl  8(%esp), %ebx     /* path */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -211,6 +236,7 @@ fremove:
 getticks:
     movl  $15, %eax         /* SYS_GETTICKS */
     int   $0x80
+    SYSCHK
     ret
 
 /* -- gethz(void) -> unsigned int --------------------------------------- */
@@ -218,6 +244,7 @@ getticks:
 gethz:
     movl  $16, %eax         /* SYS_GETHZ */
     int   $0x80
+    SYSCHK
     ret
 
 /* -- pipe(int fds[2]) -> int ------------------------------------------------ */
@@ -227,6 +254,7 @@ pipe:
     movl  $17,      %eax    /* SYS_PIPE */
     movl  8(%esp),  %ebx    /* fds pointer */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -242,6 +270,7 @@ pci_read_u:
     orl   16(%esp),  %ecx    /* ecx |= func */
     movl  20(%esp),  %edx    /* arg4: offset */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -253,6 +282,7 @@ net_send:
     movl  8(%esp),   %ebx    /* buf */
     movl  12(%esp),  %ecx    /* len */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -264,6 +294,7 @@ net_recv:
     movl  8(%esp),   %ebx    /* buf */
     movl  12(%esp),  %ecx    /* maxlen */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -274,6 +305,7 @@ net_status:
     movl  $21,       %eax    /* SYS_NET_STATUS */
     movl  8(%esp),   %ebx    /* mac buffer (or NULL) */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -284,6 +316,7 @@ net_ping:
     movl  $22,       %eax    /* SYS_NET_PING */
     movl  8(%esp),   %ebx    /* dst_ip (host byte order) */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -292,6 +325,7 @@ net_ping:
 net_dhcp:
     movl  $23, %eax          /* SYS_NET_DHCP */
     int   $0x80
+    SYSCHK
     ret
 
 /* -- net_getip(void) -> unsigned int --------------------------------------- */
@@ -299,6 +333,7 @@ net_dhcp:
 net_getip:
     movl  $24, %eax          /* SYS_NET_GETIP */
     int   $0x80
+    SYSCHK
     ret
 
 /* -- vbe_info_u(unsigned int out[3]) -> int -------------------------------- */
@@ -308,6 +343,7 @@ vbe_info_u:
     movl  $25,      %eax     /* SYS_VBE_INFO */
     movl  8(%esp),  %ebx     /* out pointer */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -319,6 +355,7 @@ stat:
     movl  8(%esp),   %ebx    /* path */
     movl  12(%esp),  %ecx    /* stat_t* out */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -329,6 +366,7 @@ mkdir:
     movl  $27,      %eax     /* SYS_MKDIR */
     movl  8(%esp),  %ebx     /* path */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -339,6 +377,7 @@ chdir:
     movl  $28,      %eax     /* SYS_CHDIR */
     movl  8(%esp),  %ebx     /* path */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -352,6 +391,7 @@ getcwd:
     movl  8(%esp),   %ebx    /* buf */
     movl  12(%esp),  %ecx    /* len */
     int   $0x80
+    SYSCHK
     /* eax = 0 (ok) or -1 (err); convert to buf or NULL */
     testl %eax, %eax
     jl    .Lgetcwd_fail
@@ -372,6 +412,7 @@ lseek:
     movl  12(%esp),  %ecx    /* offset */
     movl  16(%esp),  %edx    /* whence */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -383,6 +424,7 @@ rename:
     movl  8(%esp),   %ebx    /* oldpath */
     movl  12(%esp),  %ecx    /* newpath */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -400,6 +442,7 @@ clone:
     movl  12(%esp),  %ecx    /* stack */
     movl  16(%esp),  %edx    /* flags */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -414,6 +457,7 @@ dup2:
     movl  8(%esp),   %ebx    /* oldfd */
     movl  12(%esp),  %ecx    /* newfd */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -426,6 +470,7 @@ mouse_read:
     movl  $33,      %eax    /* SYS_MOUSE_READ */
     movl  8(%esp),  %ebx    /* mouse_event_t *out */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -439,6 +484,7 @@ proc_list:
     movl  8(%esp),  %ebx    /* proc_info_t *buf */
     movl  12(%esp), %ecx    /* max */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -452,6 +498,7 @@ socket:
     movl  12(%esp), %ecx    /* type   */
     movl  16(%esp), %edx    /* proto  */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -464,6 +511,7 @@ bind:
     movl  8(%esp),  %ebx    /* fd   */
     movl  12(%esp), %ecx    /* port */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -477,6 +525,7 @@ connect:
     movl  12(%esp), %ecx    /* ip   */
     movl  16(%esp), %edx    /* port */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -490,6 +539,7 @@ send:
     movl  12(%esp), %ecx    /* buf */
     movl  16(%esp), %edx    /* len */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -503,6 +553,7 @@ recv:
     movl  12(%esp), %ecx    /* buf */
     movl  16(%esp), %edx    /* len */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -514,6 +565,7 @@ listen:
     movl  $49,      %eax    /* SYS_LISTEN */
     movl  8(%esp),  %ebx    /* fd */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -525,6 +577,7 @@ accept:
     movl  $50,      %eax    /* SYS_ACCEPT */
     movl  8(%esp),  %ebx    /* fd */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -538,6 +591,7 @@ dns_resolve:
     movl  8(%esp),  %ebx    /* host (const char *) */
     movl  12(%esp), %ecx    /* out_ip (unsigned int *) */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -550,6 +604,7 @@ fsinfo:
     movl  $52,     %eax    /* SYS_FSINFO */
     movl  8(%esp), %ebx    /* out (fsinfo_t *) */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -563,6 +618,7 @@ kill:
     movl  8(%esp),  %ebx    /* pid */
     movl  12(%esp), %ecx    /* sig */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -575,6 +631,7 @@ _sys_signal:
     movl  8(%esp),  %ebx    /* sig */
     movl  12(%esp), %ecx    /* SIG_DFL (0) / SIG_IGN (1) */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -585,6 +642,7 @@ setfg:
     movl  $56,      %eax
     movl  8(%esp),  %ebx    /* pid */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -595,6 +653,7 @@ intr:
     movl  $57,      %eax
     movl  8(%esp),  %ebx    /* shell pid */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -609,6 +668,7 @@ wait_input:
     movl  12(%esp), %ecx    /* const int *fds */
     movl  16(%esp), %edx    /* nfds */
     int   $0x80
+    SYSCHK
     popl  %ebx
     ret
 
@@ -619,6 +679,7 @@ wait_input:
 poweroff:
     movl  $60, %eax
     int   $0x80
+    SYSCHK
 1:  jmp   1b                /* unreachable */
 
 /* -- Wall clock ------------------------------------------------------------ */
@@ -628,6 +689,7 @@ poweroff:
 gettime:
     movl  $61, %eax
     int   $0x80
+    SYSCHK
     ret
 
 /* -- _pthread_trampoline -- ring-3 entry point for new pthreads ------------ */

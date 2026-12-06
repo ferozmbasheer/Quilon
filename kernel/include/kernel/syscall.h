@@ -81,6 +81,9 @@
 /* Wall clock (taskbar tray clock, ROADMAP3 18.4) */
 #define SYS_GETTIME    61 /* gettime() -> Unix seconds (UTC) from the CMOS RTC, 0 = n/a */
 
+/* errno (ROADMAP3 17.0.2): syscalls still return -1; this fetches why */
+#define SYS_ERRNO      62 /* errno() -> errno of the caller's last failed syscall */
+
 /* SYS_WAIT_INPUT result bits (0 = timed out or interrupted by a signal).
  * Keep in sync with user/libc/include/unistd.h. */
 #define WAIT_INPUT_KBD      0x001u          /* fd 0 has input (kbd or pipe) */

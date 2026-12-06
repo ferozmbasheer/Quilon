@@ -34,6 +34,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include <kernel/errno.h>
 #include <kernel/syscall.h>
 #include <kernel/tty.h>
 
@@ -234,6 +235,33 @@ static int copyout(uint32_t udst, const void *ksrc, uint32_t len)
  * The return value must be written into regs->eax before returning;
  * int80_stub's popa delivers it to the caller's EAX register.
  */
+/* Best-effort errno for a syscall that returned -1 (ROADMAP3 17.0.2).  The
+ * handlers still return a bare -1; this classifies the failure by syscall so
+ * user libc can expose a meaningful errno.  Refine per call site over time. */
+#ifdef __is_kernel
+static int errno_default(uint32_t sysno)
+{
+    switch (sysno) {
+    case SYS_OPEN: case SYS_STAT: case SYS_REMOVE: case SYS_CHDIR:
+    case SYS_RENAME: case SYS_EXEC: case SYS_EXEC_REDIR:
+        return ENOENT;
+    case SYS_READ: case SYS_READ_NB: case SYS_WRITE: case SYS_CLOSE:
+    case SYS_LSEEK: case SYS_DUP2: case SYS_SEND: case SYS_RECV:
+        return EBADF;
+    case SYS_CREATE: case SYS_MKDIR:
+        return EEXIST;
+    case SYS_WAIT:
+        return ECHILD;
+    case SYS_KILL:
+        return ESRCH;
+    case SYS_FORK: case SYS_SBRK: case SYS_CLONE:
+        return ENOMEM;
+    default:
+        return EINVAL;
+    }
+}
+#endif
+
 void syscall_handler(syscall_regs_t *regs)
 {
     uint32_t ret = (uint32_t)-1; /* default: -1 = ENOSYS (no such syscall) */
@@ -1997,6 +2025,15 @@ void syscall_handler(syscall_regs_t *regs)
 #endif
         break;
 
+    /* SYS_ERRNO (62) -- errno of the caller's last failed syscall (0 if none). */
+    case SYS_ERRNO:
+#ifdef __is_kernel
+        ret = current_process ? (uint32_t)current_process->last_errno : 0;
+#else
+        ret = 0;
+#endif
+        break;
+
     /* ------------------------------------------------------------------------
      * Unknown syscall
      * ------------------------------------------------------------------------ */
@@ -2005,6 +2042,12 @@ void syscall_handler(syscall_regs_t *regs)
         ret = (uint32_t)-1;
         break;
     }
+
+#ifdef __is_kernel
+    if (ret == (uint32_t)-1 && regs->eax != SYS_ERRNO && current_process)
+        current_process->last_errno =
+            (regs->eax < SYS_ERRNO) ? errno_default(regs->eax) : ENOSYS;
+#endif
 
     regs->eax = ret;
 

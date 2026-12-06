@@ -64,9 +64,23 @@ build) real programs inside Quilon.
     - 18.4 Taskbar: Window List and Tray
     - 18.5 A Small Widget Kit and App Upgrades ✓
 
+19. [Real Hardware: Booting a Laptop from a Ventoy USB](#19-real-hardware-booting-a-laptop-from-a-ventoy-usb)
+    - 19.1 A Ventoy-Friendly Hybrid ISO (BIOS + UEFI)
+    - 19.2 A Live Root Filesystem: Ramdisk from a Multiboot Module
+    - 19.3 Safe Boot on Unknown Hardware (boot options, disk write-lock)
+    - 19.4 Imitating a Laptop in QEMU First (`make hwsim`)
+    - 19.5 Firmware Tables: ACPI Lite (MADT, FADT, S5, reboot)
+    - 19.6 Seeing What Happened Without a Serial Port (klog, panic screen, hwinfo)
+    - 19.7 Hardware Fixes and Input Fallbacks
+    - 19.8 Test Procedure on the Laptop
+
 **Order of work (2026-11):** 17.0.1 (keyboard, ✓ done) first — it unblocks typing
 code, Ctrl-C, and arrow keys for both the ports and the desktop. Then
 Section 18 (desktop polish; 18.1 – 18.5 ✓ done), then the rest of 17.0, then 17.1 → 17.3.
+Section 19 (real hardware) is independent of 17. Its first slice (19.1 hybrid ISO,
+19.2 ramdisk root, the 19.7 shadow-buffer and Multiboot-above-4-MiB fixes, 19.4
+`make hwsim`) is small and can go in at any point. Do it before the first laptop
+boot.
 
 ---
 
@@ -1573,7 +1587,11 @@ caps, 0xE0 prefixes, release codes clearing modifiers); a `ktest` check for
 These are the open Architecture items in [REVIEW.md](REVIEW.md), which says
 they should land before ported programs start relying on them:
 
-- **errno** — syscalls return `-errno`; user libc sets `errno`.
+- **errno** — ✓ *first slice done (2026-12).* Syscalls still return `-1`, but the
+  kernel records a per-process `last_errno` (`SYS_ERRNO` 62, defaults per
+  syscall in `errno_default()`), and the libc syscall stubs refresh the global
+  `errno` whenever a call returns -1. Remaining: set precise errnos at call
+  sites (e.g. EISDIR, EACCES, EROFS on ext2) instead of the per-syscall default.
 - **Per-process fd tables** with a refcounted open-file-description table,
   real fd inheritance on fork/exec, and a general `dup2` (today `dup2` only
   accepts fds 0–2). Removes the `owns_std_fds` workaround.
@@ -2039,6 +2057,250 @@ Then use it:
 - **Desktop:** an optional wallpaper (a raw/BMP image from disk, blitted once
   into a cached background canvas so compositing cost doesn't change).
 
+## 19. Real Hardware: Booting a Laptop from a Ventoy USB
+
+*(Added 2026-12.)* Until now Quilon has only run under QEMU. This section
+makes the same `quilon.iso` boot from a **Ventoy** USB stick on a real laptop
+and reach the desktop with no serial cable and no IDE disk. **The laptop's
+own disks must never be written.** Most of the work is removing QEMU
+assumptions:
+
+| Assumption today | Where | Why it breaks on a laptop |
+|------------------|-------|---------------------------|
+| The root filesystem is on an ATA disk at the legacy ports `0x1F0` | `ata.c`, `mount_disk()` in `kernel.c` | Ventoy boots from USB mass storage, and laptop disks are AHCI or NVMe. Nothing answers at `0x1F0`, so there are no programs and no shell |
+| The Multiboot info, memory map and modules are below 4 MiB (identity-mapped) | `kernel.c` (`mbi->...`), `pmm.c` | Under UEFI, GRUB often puts them above 4 MiB, which page-faults during early boot |
+| The framebuffer is at most 4 MiB | `vbe.c` (`SHADOW_MAX_PAGES` = 1024) | At 1920×1080×32 the framebuffer is ~8.3 MB. The shadow buffer is capped at 4 MiB, but `memset(shadow_buf, 0, bytes)` clears the full size, so it writes past the mapping |
+| GRUB picks the video mode | `boot.S` (width/height 0), `iso.sh` (no `gfxmode`) | The firmware picks its native mode, which can be 2560×1600 or larger, or 24 bpp with `pitch != width*bpp` |
+| SMP comes from the Intel MP table (`_MP_`) | `smp.c` | Modern firmware, and UEFI firmware in particular, has only ACPI. Quilon then assumes 1 CPU, which is safe but untested on hardware |
+| Power off uses emulator PM ports | `power.c` | Real hardware needs ACPI S5 (`\_S5` from the DSDT plus `PM1a_CNT`). Reboot is missing too |
+| A serial console exists for diagnostics | `serial.c`, `tty.c` graphics-mode gating | Laptops have no COM port. While the WM owns the screen, kernel messages and panics are invisible |
+| The PS/2 controller (i8042) is set up by the BIOS | `keyboard.c`, `mouse.c` | The internal keyboard usually works. A USB keyboard works only through legacy emulation, which UEFI often turns off at `ExitBootServices`. Many touchpads are I²C-HID and never appear on the PS/2 aux port |
+| An RTL8139 NIC is present | `rtl8139.c`, `net.c` | Laptops don't have one, so networking must fail quietly |
+
+The plan has three layers. **19.1–19.3** make the ISO self-contained and safe
+to boot. **19.4** adds a QEMU setup that imitates a laptop, so most bugs show
+up before a USB stick is involved. **19.5–19.7** fix the hardware-specific
+issues found that way, then on the real machine.
+
+### 19.1 Building a Ventoy-Friendly Hybrid ISO
+
+Ventoy, in its default "normal" mode, boots an ISO through the ISO's own
+bootloader: El Torito under legacy BIOS, `EFI/BOOT/BOOTX64.EFI` under UEFI.
+`grub-mkrescue` already produces a hybrid ISO. It contains a UEFI loader only
+if the host has the `x86_64-efi` GRUB platform (Debian: `grub-efi-amd64-bin`)
+alongside `i386-pc` (`grub-pc-bin`).
+
+- **`iso.sh`**: check that both platforms are installed and warn (don't fail)
+  when the EFI one is missing. Add `mtools` and `xorriso` to BUILD.md.
+  Optionally build for `i386-efi` too, for old 32-bit-UEFI tablets.
+- **`grub.cfg`**: add `insmod all_video`, `set gfxmode=1024x768x32,800x600x32,auto`
+  and `set gfxpayload=keep`, so the mode is predictable on hardware and still
+  works in QEMU. Add menu entries for the boot options in 19.3, such as
+  "Quilon (safe mode)".
+- **Multiboot 1 on UEFI** works: GRUB's `x86_64-efi` build can load a 32-bit
+  Multiboot kernel. It exits boot services and hands over a GOP linear
+  framebuffer through the `framebuffer_*` fields `vbe.c` already reads.
+  There is **no VGA text mode** at `0xB8000` under UEFI, so anything printed
+  before `vbe_init()` is visible only on serial (see 19.6).
+- **Secure Boot** must be turned off in the laptop's firmware setup, because
+  our GRUB is unsigned.
+- **Fallbacks** if Ventoy's normal mode doesn't boot the ISO: Ventoy's
+  **GRUB2 mode** (it runs our `grub.cfg` with Ventoy's own GRUB), or the
+  **F6 custom menu** (`/ventoy/ventoy_grub.cfg` on the stick) with a
+  hand-written `multiboot`/`module` entry that loads `quilon.kernel` and the
+  modules straight from the Ventoy partition. The F6 menu also gives a fast
+  development loop: copy three files to the stick instead of rebuilding an ISO.
+  Check the variable names Ventoy currently uses for its partition (e.g.
+  `$vtoy_iso_part`) against the Ventoy docs.
+- **`make usb`** (optional): `make usb USB=/media/$USER/Ventoy` copies the ISO
+  to the stick (only if that path contains a `ventoy/` directory or a Ventoy
+  marker) and runs `sync`. **Never write to the raw block device.**
+
+### 19.2 A Live Root Filesystem: Ramdisk from a Multiboot Module
+
+A disk driver for every laptop isn't practical. Instead, have GRUB load the
+whole userspace image into RAM: GRUB reads files from the ISO with firmware
+disk services, so this works whatever the storage hardware is.
+
+- **`iso.sh`**: copy `ext2.img` (or `disk.img`) into the ISO as
+  `/boot/root.img` and add `module /boot/root.img root` to `grub.cfg`. Use the
+  module **string** (`root`, `initrd`) to identify modules instead of their
+  order.
+- **`kernel/kernel/ramdisk.c`** (new): a block device over a memory range with
+  the same `sector_read`/`sector_write` signature as `ata_sector_read`, so
+  `ext2_probe`/`ext2_mount` and `fat16_mount` work on it unchanged. Writes go
+  to RAM and are lost at power-off, which is fine for a live system and keeps
+  FAT16 writable for testing.
+- **Mount order** in `kernel.c`: a `root` module ramdisk first, then ATA, then
+  the initrd. Print the chosen root on screen (`root: ext2 on ramdisk (12 MiB)`).
+  The `fs` command and `SYS_FSINFO` should report the backing device.
+- **Memory:** the module's pages stay reserved in the PMM (as the initrd's
+  already are) and are mapped with `kmap`/a dedicated window. A 16–32 MiB
+  image is fine for any laptop.
+- **Host test:** `tests/test_ramdisk.c` mounts `ext2.img` and `disk.img` read
+  from a file through the ramdisk ops. **`make ktest`** keeps running with the
+  IDE disk. Add a `RAMROOT=1` variant of `qemu.sh`/`smoke_test.sh` that boots
+  with **no** `-drive`.
+
+### 19.3 Safe Boot on Unknown Hardware
+
+- **Kernel command line:** parse `mbi->cmdline` (Multiboot flag bit 2) into a
+  small `bootopt` table. Options: `nosmp`, `noata`, `nodma`, `nonet`,
+  `nomouse`, `noacpi`, `vga=WxH`, `verbose`, `root=ram|ata`. Put the parser in
+  its own file so it can be host-tested. The safe-mode GRUB entry passes
+  `nosmp noata nodma nonet`.
+- **Write protection for disks Quilon didn't create:** this is the most
+  important rule in this section. If the legacy ATA ports *do* respond (some
+  laptops run SATA in IDE/compat mode), the internal disk may be visible.
+  Mount it **read-only** unless it carries a Quilon marker (e.g. the FAT16
+  volume label `QUILON` or an ext2 volume name written by
+  `tools/make_*_disk.py`). `ata_write_sectors` refuses (`-EROFS`) unless the
+  drive has been explicitly unlocked. Add a ktest that a non-Quilon FAT16 image
+  mounts read-only.
+- **Probe timeouts:** a floating bus reads back `0xFF` (BSY set). The ATA probe
+  should treat `0xFF` as "no controller" right away instead of spinning
+  through its timeout. Check the same for the PS/2 controller (no i8042 →
+  skip the mouse instead of hanging in `ps2_wait`).
+- **Missing devices are not errors:** no NIC, no mouse and no disk should all
+  still produce a working shell and desktop, with one line each in the boot log.
+
+### 19.4 Imitating a Laptop in QEMU First
+
+Every hardware session costs a reboot cycle and a phone photo of the screen, so
+reproduce the laptop's environment in QEMU first:
+
+- **`make hwsim`**: `qemu-system-i386 -machine q35` (AHCI instead of PIIX
+  IDE, so nothing at `0x1F0`), **OVMF** UEFI firmware (`-bios
+  /usr/share/ovmf/OVMF.fd`, Debian `ovmf`; this exercises the `x86_64-efi`
+  GRUB path and GOP framebuffer), `-nic none`, no `-serial`, `-m 4G`,
+  `-smp 4`. OVMF provides ACPI tables but (as far as we know; check with
+  `hwinfo`) no `_MP_` table, unlike SeaBIOS, so this is also where 19.5's MADT
+  path gets tested. Also a mode with a larger display
+  (`-device VGA,xres=1920,yres=1080` / `-vga std` with OVMF picking a high
+  resolution) to reproduce the shadow-buffer overflow.
+- **`make hwsimtest`**: the headless version, driven by `qemu_type.py`, that
+  checks the shell prompt and `startx` both appear (via the QEMU monitor
+  `screendump` + a pixel check, or a `debugcon` port since there is no serial).
+- **USB input in QEMU:** `-device qemu-xhci -device usb-kbd -device
+  usb-tablet` without `-machine ...,i8042=on` shows what a laptop with
+  USB-only input sees (expected: no keyboard → a clear on-screen message,
+  not a silent hang).
+- **Ventoy in QEMU** (optional but worth it): install Ventoy onto a loopback
+  image with its Linux `Ventoy2Disk.sh`, copy `quilon.iso` in, and boot that
+  image under SeaBIOS and OVMF. This tests the exact boot path of the stick
+  without a laptop. Keep the image out of git.
+
+### 19.5 Firmware Tables: ACPI Lite
+
+A small, read-only ACPI table reader. It does not need an AML interpreter.
+
+- **`kernel/arch/i386/acpi.c`**: find the RSDP. Under BIOS, scan the EBDA and
+  `0xE0000–0xFFFFF`. Under UEFI the RSDP is in the EFI configuration table,
+  which Multiboot 1 doesn't pass on, so the BIOS-area scan may find nothing.
+  The proper fix is a **Multiboot 2** header (GRUB then passes ACPI 1.0/2.0
+  RSDP tags), done as its own step: `boot.S` header + `multiboot2` in
+  `grub.cfg` + a tag parser that fills the same internal boot-info struct as
+  19.7's copy. Validate checksums, walk the RSDT (and XSDT when below 4 GiB),
+  and map each table with `kmap`. The table parsing goes in a pure file with
+  host tests using captured tables (`/sys/firmware/acpi/tables/` on the
+  development machine is a good source).
+- **MADT → SMP:** list the LAPIC IDs of enabled CPUs and the LAPIC base, and
+  use them when there is no `_MP_` table. Check that the SMP trampoline page at
+  `0x8000` is *available* in the Multiboot memory map (under UEFI it may not
+  be), and pick another free page below 1 MiB if not.
+- **FADT → power:** `PM1a/PM1b_CNT`, `RESET_REG`/`RESET_VALUE`, and
+  `IAPC_BOOT_ARCH` (bit 1: an 8042 is present → gate the PS/2 probe on it).
+  For **S5 power-off**, find the `\_S5_` package in the DSDT by scanning the
+  bytes (the well-known OSDev shortcut) instead of interpreting AML, then write
+  `SLP_TYPa | SLP_EN`. Try this before the emulator ports in `power.c`.
+- **Reboot:** `reboot` in both shells (dual-shell rule) and a Restart button
+  in the Power dialog: try the ACPI reset register, then the 8042 `0xFE`
+  pulse, then a triple fault.
+
+### 19.6 Seeing What Happened Without a Serial Port
+
+- **Kernel log ring buffer** (`klog`): every `printf`/serial line also goes
+  into a 64 KiB ring. A `dmesg` command (both shells) and a read-only
+  `/dev/klog`-style syscall so the desktop can show it in a Textview window.
+- **Panic screen:** on panic or an unhandled exception in ring 0, take the
+  framebuffer back from the WM (clear graphics mode), draw a red banner, the
+  register dump and the last ~40 log lines directly into the **hardware**
+  framebuffer (not the shadow), then halt. That gives one clear photo to file
+  a bug from.
+- **Early-boot visibility:** before `vbe_init()` under UEFI there's no text
+  mode, so call `vbe_init()` as early as paging allows, and buffer earlier
+  lines in `klog` to replay onto the framebuffer once it's up.
+- **`hwinfo`** command (both shells): CPU vendor/model and feature bits
+  (CPUID), CPU count and source (MP/MADT), memory map summary, framebuffer
+  WxHxbpp/pitch, root device, PCI devices (vendor:device class, with names for
+  the common ones), and the PS/2/i8042 status. This is the first thing to run
+  on a new machine.
+- **Save the log to the stick (later):** once a writable USB or AHCI driver
+  exists, write `klog` to a file. Until then, photos of `hwinfo` and the panic
+  screen are the bug report.
+
+### 19.7 Hardware Fixes and Input Fallbacks
+
+- **Framebuffer:**
+  - Fix the shadow-buffer cap (allocate `bytes` worth of pages, raising
+    `SHADOW_MAX_PAGES`, and refuse modes larger than a sane limit, e.g. 16 MiB,
+    rather than overflowing).
+  - Always honour `pitch` (both the kernel and `libgfx`/the WM copy rows by
+    pitch, not width).
+  - Make the WM lay out from `gfx_info` instead of constants.
+  - Map the framebuffer **write-combining** (PAT, or MTRR if PAT is not
+    available) so full-screen flushes aren't slow on real hardware.
+- **Multiboot data above 4 MiB:** copy the info block, memory map, command
+  line and module list into kernel memory at the start of `kernel_main`
+  (through temporary `kmap`s), before anything reads them. Reserve module
+  pages wherever they are.
+- **i8042 init:** don't rely on the BIOS's setup. Disable both ports, flush
+  the output buffer, set the configuration byte (translation on, IRQs on),
+  run the controller self-test (`0xAA` → `0x55`) and port tests, then enable
+  the ports. Handle laptops whose touchpad sends no ACK to `0xF4` by falling
+  back to "no mouse".
+- **Keyboard-only desktop:** if there's no mouse, the desktop must still work.
+  Alt-Tab, Alt-F4 and the taskbar already exist. Add a key to open the Apps
+  menu (e.g. the Super/Windows key or Alt-F1), arrow keys in the menu and the
+  Power dialog, and optionally "mouse keys" (Alt+arrows move the cursor).
+- **Timers:** the PIT drives everything. Real chipsets still provide one
+  (through HPET legacy replacement), but check the tick rate against the RTC
+  over 10 s at boot and log any drift. Later: the LAPIC timer, calibrated
+  against the PIT.
+- **RTC:** a laptop that dual-boots Windows keeps local time in the CMOS RTC.
+  Add a `tz=` boot option, or just note "tray clock shows RTC time" in the docs.
+
+**Stretch (not needed to boot the desktop):** an AHCI driver (read-only first,
+same block-device ops as the ramdisk; the internal SATA disk stays write-locked
+per 19.3), then xHCI + USB HID keyboard/mouse (for USB-only input), then USB
+mass storage (to read and write the Ventoy stick itself). Each of these is
+roughly as big as Section 16.
+
+### 19.8 Test Procedure on the Laptop
+
+Keep a `HARDWARE.md` log with one row per machine: model, firmware
+(BIOS/UEFI, CSM on/off), boot mode used (Ventoy normal / GRUB2 / F6), and the
+result of each step below.
+
+1. Boot the **safe mode** entry. The boot log reaches the shell prompt; `hwinfo`
+   matches the machine.
+2. `ls /`, `cat` a file and run an `.elf` from the ramdisk root. `fs` reports
+   `ramdisk`.
+3. `startx`: the desktop is shown at the native or `gfxmode` resolution with
+   no corruption. Keyboard works; mouse/touchpad works or the keyboard-only
+   fallback does.
+4. Open/close/resize terminals, open Files → Textview, Alt-Tab, the taskbar
+   clock.
+5. Boot the **normal** entry (SMP from MADT, DMA/ATA probes on). Repeat 1–4.
+   Confirm `hwinfo` shows every core and that the internal disk (if visible)
+   is mounted **read-only**.
+6. Power dialog → Power off turns the laptop off (ACPI S5); Restart reboots.
+7. Cause a panic on purpose (`ktest panic` or a shell `crash` command) and
+   check the panic screen is readable.
+
+Do each step under **legacy BIOS (CSM)** and **UEFI** if the firmware offers
+both.
+
 ---
 
 ## Suggested Milestones
@@ -2058,6 +2320,8 @@ Then use it:
 | **Milestone 15.6 — Efficient desktop** | 18.1 + 18.2 | WM idles near 0% CPU; cursor motion flushes only the damage |
 | **Milestone 15.7 — Polished desktop** | 18.3 – 18.5 | Resize/maximize/minimize, taskbar window list + clock, scrollbars |
 | **Milestone 15.8 — Port-ready libc** | 17.0.2 + 17.0.3 | errno, per-process fds/cwd, `FILE*` stdio, float printf, setjmp |
+| **Milestone 15.9 — Live USB** | 19.1 – 19.4 | The ISO boots under `make hwsim` (q35 + OVMF, no IDE) and from a Ventoy stick on a laptop to the shell and desktop |
+| **Milestone 15.10 — At home on hardware** | 19.5 – 19.8 | SMP from MADT, ACPI power-off/reboot, panic screen, `hwinfo`; HARDWARE.md has a passing row |
 | **Milestone 16 — Lua** | 17.1 | `exec lua.elf` at the shell prompt runs a Lua script |
 | **Milestone 17 — Self-hosting** | 17.2 + 17.3 | TinyCC compiles a C program inside Quilon |
 
@@ -2077,6 +2341,10 @@ Then use it:
 | **ATA/ATAPI-6 specification** | Chapter 9 covers DMA and Bus Master operation. Free PDF from the T13 committee. |
 | **Ext2 OSDev Wiki** (wiki.osdev.org/Ext2) | Clear walk-through of every structure. More accessible than the original paper. |
 | **TinyCC source** (repo.or.cz/tinycc.git) | Read `tcc.c` and `i386-gen.c` to understand how a simple C compiler works. ~10 kloc of readable C. |
+| **Ventoy docs** (ventoy.net/en/doc_start.html) | Boot modes (normal / GRUB2 / memdisk), the F6 `ventoy_grub.cfg` custom menu, Secure Boot notes. |
+| **Multiboot 1 specification** (GNU GRUB manual) | The info structure, `cmdline`, module strings, framebuffer fields. Section 3.3 for what GRUB hands over. |
+| **ACPI specification** (uefi.org), chapters 5.2 (tables) and 7 (`\_S5`) | RSDP/RSDT/MADT/FADT layouts. The OSDev wiki pages "RSDP", "MADT", "Shutdown" give the shortcut versions. |
+| **OSDev wiki: "8042 PS/2 Controller"** | The full controller initialisation sequence real hardware needs. |
 | **"Lions' Commentary on UNIX"** | John Lions' annotated Unix V6 source. Illuminates how real processes, files, and the VFS work in a minimal Unix. |
 
 ---

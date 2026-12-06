@@ -76,7 +76,9 @@ and interleaved with Section 18 (desktop polish; 18.1 idle, damage-driven WM loo
 window list, RTC tray clock) and 18.5 widget kit + app upgrades (scrollbars,
 Files path bar / open .elf in a Terminal, terminal scrollback + scrollbar, a
 demo wallpaper on both disks -- `WALLPAPER=file.bmp|none` overrides) are
-done -- Section 18 is complete; next is the rest of 17.0). The WM was reworked from CLONE_VM threads to a
+done -- Section 18 is complete; next is the rest of 17.0). Section 19 (added
+2026-12) covers booting real laptops from a Ventoy USB: hybrid BIOS/UEFI ISO,
+ramdisk root, `make hwsim`, ACPI lite, klog/panic screen; independent of 17. The WM was reworked from CLONE_VM threads to a
 **single-threaded event loop** (apps = callbacks) — see `resume.md` and the
 "WM architecture" / "thread concurrency" project memories.
 

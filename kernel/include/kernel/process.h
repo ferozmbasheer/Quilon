@@ -105,6 +105,7 @@ typedef struct process {
 
     /* Exit status, written by SYS_EXIT, read by SYS_WAIT.             */
     int          exit_code;
+    int          last_errno;          /* errno of the last failed syscall (SYS_ERRNO) */
 
     /*
      * User heap (section 6.3 -- SYS_SBRK).
