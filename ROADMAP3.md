@@ -1611,6 +1611,13 @@ they should land before ported programs start relying on them:
 
 #### 17.0.3 User libc: grow it or port one
 
+> **Progress (2026-12): hand-growing chosen.** Slice 1 done: `realloc`/`calloc`,
+> `strtol`/`strtoul`/`atol`, `abs`, `rand`, `qsort`/`bsearch`, `<limits.h>`,
+> `strcpy/strcat/strrchr/strstr/memchr/strspn/strcspn/strdup/strerror`, and a
+> C99-style `snprintf/vsnprintf/sprintf` core (flags, width, precision, `l`/`h`,
+> `%X %o %p`). Remaining: `FILE*` stdio, `%f %g %e` + `strtod`, `setjmp/longjmp`,
+> `math.h`, `ctype.h`, `time/clock/getenv`.
+
 Lua's minimum needs, none of which exist today:
 
 | Need | Why |

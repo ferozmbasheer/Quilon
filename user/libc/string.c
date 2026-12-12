@@ -6,6 +6,8 @@
  */
 
 #include <string.h>
+#include <stdlib.h>
+#include <errno.h>
 
 void *memcpy(void *dst, const void *src, size_t n)
 {
@@ -82,4 +84,94 @@ char *strchr(const char *s, int c)
         s++;
     }
     return (c == '\0') ? (char *)s : (char *)0;
+}
+
+char *strcpy(char *dst, const char *src)
+{
+    char *d = dst;
+    while ((*d++ = *src++)) ;
+    return dst;
+}
+
+char *strcat(char *dst, const char *src)
+{
+    strcpy(dst + strlen(dst), src);
+    return dst;
+}
+
+char *strncat(char *dst, const char *src, size_t n)
+{
+    char *d = dst + strlen(dst);
+    while (n-- && *src) *d++ = *src++;
+    *d = '\0';
+    return dst;
+}
+
+char *strrchr(const char *s, int c)
+{
+    const char *last = (const char *)0;
+    do { if (*s == (char)c) last = s; } while (*s++);
+    return (char *)last;
+}
+
+char *strstr(const char *h, const char *n)
+{
+    size_t nl = strlen(n);
+    if (!nl) return (char *)h;
+    for (; *h; h++)
+        if (*h == *n && strncmp(h, n, nl) == 0) return (char *)h;
+    return (char *)0;
+}
+
+void *memchr(const void *p, int c, size_t n)
+{
+    const unsigned char *s = (const unsigned char *)p;
+    while (n--) { if (*s == (unsigned char)c) return (void *)s; s++; }
+    return (void *)0;
+}
+
+size_t strspn(const char *s, const char *set)
+{
+    size_t n = 0;
+    while (s[n] && strchr(set, s[n])) n++;
+    return n;
+}
+
+size_t strcspn(const char *s, const char *set)
+{
+    size_t n = 0;
+    while (s[n] && !strchr(set, s[n])) n++;
+    return n;
+}
+
+char *strdup(const char *s)
+{
+    size_t n = strlen(s) + 1;
+    char *p = (char *)malloc(n);
+    if (p) memcpy(p, s, n);
+    return p;
+}
+
+char *strerror(int e)
+{
+    switch (e) {
+    case 0:      return "Success";
+    case EPERM:  return "Operation not permitted";
+    case ENOENT: return "No such file or directory";
+    case EIO:    return "I/O error";
+    case EBADF:  return "Bad file descriptor";
+    case ENOMEM: return "Out of memory";
+    case EACCES: return "Permission denied";
+    case EEXIST: return "File exists";
+    case ENOTDIR: return "Not a directory";
+    case EISDIR: return "Is a directory";
+    case EINVAL: return "Invalid argument";
+    case EMFILE: return "Too many open files";
+    case ENOSPC: return "No space left on device";
+    case ESPIPE: return "Illegal seek";
+    case EROFS:  return "Read-only file system";
+    case ERANGE: return "Result out of range";
+    case ENOSYS: return "Function not implemented";
+    default:     return "Unknown error";
+    }
 }

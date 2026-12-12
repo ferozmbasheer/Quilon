@@ -28,6 +28,8 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <string.h>
+#include <errno.h>
+#include <limits.h>
 
 /* -- Block header ------------------------------------------------------- */
 
@@ -146,6 +148,163 @@ void free(void *ptr)
     b->free = 1;
     /* Coalescing deferred to the next malloc() pass. */
     heap_lock_release();
+}
+
+void *calloc(size_t n, size_t sz)
+{
+    if (sz && n > (size_t)-1 / sz) return (void *)0;   /* overflow */
+    size_t total = n * sz;
+    void *p = malloc(total);
+    if (p) memset(p, 0, total);
+    return p;
+}
+
+void *realloc(void *ptr, size_t sz)
+{
+    if (!ptr)  return malloc(sz);
+    if (!sz)   { free(ptr); return (void *)0; }
+
+    unsigned int want = align4((unsigned int)sz);
+    heap_lock_acquire();
+    block_t *b = (block_t *)ptr - 1;
+    /* Absorb following free blocks so an in-place grow is possible. */
+    while (b->next && b->next->free &&
+           (char *)b->next == (char *)(b + 1) + b->size && b->size < want) {
+        b->size += BLOCK_HDR_SZ + b->next->size;
+        b->next  = b->next->next;
+    }
+    if (b->size >= want) {
+        if (b->size >= want + BLOCK_HDR_SZ + 4u) {   /* give the tail back */
+            block_t *split = (block_t *)((char *)(b + 1) + want);
+            split->size = b->size - want - BLOCK_HDR_SZ;
+            split->free = 1;
+            split->next = b->next;
+            b->next     = split;
+            b->size     = want;
+        }
+        heap_lock_release();
+        return ptr;
+    }
+    unsigned int old = b->size;
+    void *np = malloc_locked(want);
+    if (np) {
+        memcpy(np, ptr, old);
+        b->free = 1;
+    }
+    heap_lock_release();
+    return np;      /* on failure the original block is untouched */
+}
+
+int abs(int v)   { return v < 0 ? -v : v; }
+long labs(long v) { return v < 0 ? -v : v; }
+
+static int is_space(int c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+
+static unsigned long parse_ul(const char *s, char **end, int base, int *overflow)
+{
+    const char *p = s;
+    int neg = 0;
+    while (is_space(*p)) p++;
+    if (*p == '-') { neg = 1; p++; } else if (*p == '+') p++;
+    if ((base == 0 || base == 16) && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')
+        && ((p[2] >= '0' && p[2] <= '9') || ((p[2] | 32) >= 'a' && (p[2] | 32) <= 'f'))) {
+        p += 2; base = 16;
+    } else if (base == 0) {
+        base = (p[0] == '0') ? 8 : 10;
+    }
+    unsigned long v = 0;
+    int any = 0, over = 0;
+    for (;; p++) {
+        int d;
+        if (*p >= '0' && *p <= '9')            d = *p - '0';
+        else if ((*p | 32) >= 'a' && (*p | 32) <= 'z') d = (*p | 32) - 'a' + 10;
+        else break;
+        if (d >= base) break;
+        any = 1;
+        if (v > (0xFFFFFFFFul - (unsigned long)d) / (unsigned long)base) over = 1;
+        else v = v * (unsigned long)base + (unsigned long)d;
+    }
+    if (end) *end = (char *)(any ? p : s);
+    *overflow = over;
+    return neg ? 0ul - v : v;
+}
+
+unsigned long strtoul(const char *s, char **end, int base)
+{
+    int over;
+    unsigned long v = parse_ul(s, end, base, &over);
+    if (over) { errno = ERANGE; return 0xFFFFFFFFul; }
+    return v;
+}
+
+long strtol(const char *s, char **end, int base)
+{
+    const char *p = s;
+    while (is_space(*p)) p++;
+    int neg = (*p == '-');
+    int over;
+    unsigned long v = parse_ul(s, end, base, &over);
+    if (neg && !over) v = 0ul - v;          /* back to the magnitude */
+    if (over || v > (neg ? 0x80000000ul : 0x7FFFFFFFul)) {
+        errno = ERANGE;
+        return neg ? LONG_MIN : LONG_MAX;
+    }
+    return neg ? (long)(0ul - v) : (long)v;
+}
+
+long atol(const char *s) { return strtol(s, (char **)0, 10); }
+
+static unsigned long rand_state = 1;
+void srand(unsigned int seed) { rand_state = seed; }
+int  rand(void)
+{
+    rand_state = rand_state * 1103515245ul + 12345ul;
+    return (int)((rand_state >> 16) & 0x7FFF);
+}
+
+/* In-place heapsort: O(n log n), no recursion, no allocation. */
+static void sift(char *a, size_t sz, size_t root, size_t n,
+                 int (*cmp)(const void *, const void *))
+{
+    for (;;) {
+        size_t child = 2 * root + 1;
+        if (child >= n) return;
+        if (child + 1 < n && cmp(a + child * sz, a + (child + 1) * sz) < 0) child++;
+        if (cmp(a + root * sz, a + child * sz) >= 0) return;
+        for (size_t i = 0; i < sz; i++) {
+            char t = a[root * sz + i];
+            a[root * sz + i] = a[child * sz + i];
+            a[child * sz + i] = t;
+        }
+        root = child;
+    }
+}
+
+void qsort(void *base, size_t n, size_t sz, int (*cmp)(const void *, const void *))
+{
+    char *a = (char *)base;
+    if (n < 2 || sz == 0) return;
+    for (size_t i = n / 2; i-- > 0; ) sift(a, sz, i, n, cmp);
+    for (size_t end = n - 1; end > 0; end--) {
+        for (size_t i = 0; i < sz; i++) {
+            char t = a[i]; a[i] = a[end * sz + i]; a[end * sz + i] = t;
+        }
+        sift(a, sz, 0, end, cmp);
+    }
+}
+
+void *bsearch(const void *key, const void *base, size_t n, size_t sz,
+              int (*cmp)(const void *, const void *))
+{
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const void *e = (const char *)base + mid * sz;
+        int c = cmp(key, e);
+        if (c == 0) return (void *)e;
+        if (c < 0) hi = mid; else lo = mid + 1;
+    }
+    return (void *)0;
 }
 
 int atoi(const char *s)

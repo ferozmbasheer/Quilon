@@ -87,6 +87,8 @@ long write(int fd, const void *buf, unsigned long len)
     return ret;
 }
 
+int errno;   /* user libc errno (errno.c is not linked on the host) */
+
 static char mock_heap[65536];
 static int  mock_heap_pos = 0;
 static int  mock_sbrk_calls = 0;
@@ -372,6 +374,112 @@ static void test_puts(void)
  * Runner
  * ========================================��================================��= */
 
+
+/* -- 17.0.3: realloc/calloc, strto*, qsort, snprintf, extra string fns ----- */
+
+static void test_realloc_calloc(void)
+{
+    int *z = calloc(8, sizeof(int));
+    ASSERT(z != NULL, "calloc non-NULL");
+    int ok = 1;
+    for (int i = 0; i < 8; i++) if (z[i]) ok = 0;
+    ASSERT(ok, "calloc zeroes memory");
+    ASSERT(calloc((size_t)-1, 4) == NULL, "calloc overflow -> NULL");
+
+    char *p = realloc(NULL, 10);
+    ASSERT(p != NULL, "realloc(NULL) acts as malloc");
+    memcpy(p, "0123456789", 10);
+    char *q = realloc(p, 5000);
+    ASSERT(q != NULL, "realloc grow");
+    ASSERT(memcmp(q, "0123456789", 10) == 0, "realloc preserves contents");
+    char *r = realloc(q, 4);
+    ASSERT(r == q, "realloc shrink stays in place");
+    ASSERT(memcmp(r, "0123", 4) == 0, "shrink preserves prefix");
+    ASSERT(realloc(r, 0) == NULL, "realloc(p,0) frees");
+    free(z);
+}
+
+static void test_strto(void)
+{
+    char *end;
+    ASSERT_EQ((int)strtol("  -42xyz", &end, 10), -42, "strtol negative");
+    ASSERT_EQ((int)(*end), 'x', "strtol end pointer");
+    ASSERT_EQ((int)strtol("0x1F", NULL, 0), 31, "strtol 0x auto base");
+    ASSERT_EQ((int)strtol("017", NULL, 0), 15, "strtol octal auto base");
+    ASSERT_EQ((int)strtol("zz", NULL, 36), 1295, "strtol base 36");
+    const char *bad = "abc";
+    strtol(bad, &end, 10);
+    ASSERT(end == bad, "strtol no digits -> end == start");
+    ASSERT(strtol("99999999999", NULL, 10) == 2147483647L, "strtol clamps to LONG_MAX");
+    ASSERT(strtol("-99999999999", NULL, 10) == -2147483647L - 1, "strtol clamps to LONG_MIN");
+    ASSERT(strtol("-2147483648", NULL, 10) == -2147483647L - 1, "strtol LONG_MIN exact");
+    ASSERT(strtoul("4294967295", NULL, 10) == 4294967295UL, "strtoul max");
+    ASSERT(strtoul("ff", NULL, 16) == 255, "strtoul hex");
+    ASSERT(atol("123") == 123, "atol");
+}
+
+static int cmp_int(const void *a, const void *b)
+{
+    int x = *(const int *)a, y = *(const int *)b;
+    return (x > y) - (x < y);
+}
+
+static void test_qsort_bsearch(void)
+{
+    int a[] = { 5, 2, 9, 1, 5, 6, -3, 0, 12, 7 };
+    int n = (int)(sizeof a / sizeof a[0]);
+    qsort(a, (size_t)n, sizeof a[0], cmp_int);
+    int sorted = 1;
+    for (int i = 1; i < n; i++) if (a[i-1] > a[i]) sorted = 0;
+    ASSERT(sorted, "qsort sorts ints");
+    int key = 9;
+    int *hit = bsearch(&key, a, (size_t)n, sizeof a[0], cmp_int);
+    ASSERT(hit && *hit == 9, "bsearch finds element");
+    key = 4;
+    ASSERT(bsearch(&key, a, (size_t)n, sizeof a[0], cmp_int) == NULL, "bsearch miss");
+    qsort(a, 0, sizeof a[0], cmp_int);   /* must not crash */
+    ASSERT_EQ(abs(-5), 5, "abs");
+}
+
+static void test_snprintf(void)
+{
+    char b[32];
+    ASSERT_EQ(snprintf(b, sizeof b, "%d-%s", 42, "ab"), 5, "snprintf returns length");
+    ASSERT_EQ(strcmp(b, "42-ab"), 0, "snprintf output");
+    ASSERT_EQ(snprintf(b, 4, "abcdefgh"), 8, "snprintf returns untruncated length");
+    ASSERT_EQ(strcmp(b, "abc"), 0, "snprintf truncates + NUL");
+    ASSERT_EQ(snprintf(NULL, 0, "%05d", 12), 5, "snprintf(NULL,0) sizes");
+    sprintf(b, "%5.2s|%-4d|%+d|% d", "hello", 7, 3, 4);
+    ASSERT_EQ(strcmp(b, "   he|7   |+3| 4"), 0, "width/precision/flags");
+    sprintf(b, "%X %#x %o %#o", 0xBEEF, 255, 8, 8);
+    ASSERT_EQ(strcmp(b, "BEEF 0xff 10 010"), 0, "X # o");
+    sprintf(b, "%ld %lu %hhd", -5L, 4000000000UL, 257);
+    ASSERT_EQ(strcmp(b, "-5 4000000000 1"), 0, "length modifiers");
+    sprintf(b, "%.3d|%08.3d|%*d", 5, 5, 4, 9);
+    ASSERT_EQ(strcmp(b, "005|     005|   9"), 0, "precision on ints, star width");
+    sprintf(b, "%d", -2147483647 - 1);
+    ASSERT_EQ(strcmp(b, "-2147483648"), 0, "INT_MIN");
+    sprintf(b, "%p", (void *)0x1234);
+    ASSERT_EQ(strcmp(b, "0x1234"), 0, "%p");
+}
+
+static void test_string_extra(void)
+{
+    char b[32];
+    strcpy(b, "foo"); strcat(b, "bar"); strncat(b, "bazqux", 3);
+    ASSERT_EQ(strcmp(b, "foobarbaz"), 0, "strcpy/strcat/strncat");
+    ASSERT(strrchr("a/b/c", '/') == (char *)"a/b/c" + 3, "strrchr");
+    ASSERT(strstr("hello world", "o w") != NULL, "strstr hit");
+    ASSERT(strstr("hello", "xyz") == NULL, "strstr miss");
+    ASSERT(memchr("abc", 'c', 3) != NULL, "memchr");
+    ASSERT_EQ((int)strspn("aabbc", "ab"), 4, "strspn");
+    ASSERT_EQ((int)strcspn("abc:d", ":"), 3, "strcspn");
+    char *d = strdup("dup");
+    ASSERT(d && strcmp(d, "dup") == 0, "strdup");
+    free(d);
+    ASSERT_EQ(strcmp(strerror(2), "No such file or directory"), 0, "strerror ENOENT");
+}
+
 int main(void)
 {
     /* String */
@@ -391,6 +499,12 @@ int main(void)
     RUN_SUITE(test_malloc_free_reuse);
     RUN_SUITE(test_malloc_zero);
     RUN_SUITE(test_malloc_growing);
+
+    RUN_SUITE(test_realloc_calloc);
+    RUN_SUITE(test_strto);
+    RUN_SUITE(test_qsort_bsearch);
+    RUN_SUITE(test_snprintf);
+    RUN_SUITE(test_string_extra);
 
     /* stdio */
     RUN_SUITE(test_printf_decimal);

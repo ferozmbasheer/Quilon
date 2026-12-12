@@ -16,5 +16,15 @@ int    strcmp(const char *a, const char *b);
 int    strncmp(const char *a, const char *b, size_t n);
 char  *strncpy(char *dst, const char *src, size_t n);
 char  *strchr(const char *s, int c);
+char  *strrchr(const char *s, int c);
+char  *strcpy(char *dst, const char *src);
+char  *strcat(char *dst, const char *src);
+char  *strncat(char *dst, const char *src, size_t n);
+char  *strstr(const char *haystack, const char *needle);
+void  *memchr(const void *p, int c, size_t n);
+size_t strspn(const char *s, const char *set);
+size_t strcspn(const char *s, const char *set);
+char  *strdup(const char *s);
+char  *strerror(int errnum);
 
 #endif /* _STRING_H */
