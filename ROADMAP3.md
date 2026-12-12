@@ -1654,6 +1654,17 @@ and should get host unit tests in `tests/`.
 
 ### 17.1 Porting Lua
 
+> **Status (2026-12): ✓ done.** Lua 5.4.7 is vendored in `user/lua/` (sources in
+> `src/`, `lua.c` as `main.c`, MIT `LICENSE`) and builds with the normal user
+> build (`<dir>/src/*.c` are auto-linked). `lua.elf` runs the REPL on the
+> desktop terminal and the text console, with 64-bit integers, doubles, `io`,
+> `os`, `string`, `table`, `math`, `utf8`, coroutines and the GC. `make luatest`
+> runs `user/lua/test.lua` (on both disks) inside the VM. Quilon-specific
+> notes: `exec` cannot pass arguments yet, so `main()` fakes `argv` -- start
+> scripts with `dofile("x.lua")`; stdin gets a small line discipline in libc
+> (`file.c`); the FAT16 image grew from 1 MB to 4 MB to fit `lua.elf` (~280 KB);
+> `os.execute`/`io.popen`/`os.tmpname` are unsupported stubs.
+
 **Why it matters:** Porting an existing program to Quilon is the acid test of
 POSIX compatibility. Lua 5.4 is a good first target: it is written in portable C,
 has minimal dependencies (just `libc`), and provides a useful scripting layer.

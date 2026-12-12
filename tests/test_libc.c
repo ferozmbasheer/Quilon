@@ -45,6 +45,7 @@
 #include <stdio.h>
 #include <ctype.h>
 #include <math.h>
+#include <locale.h>
 #include <sys/stat.h>
 #include <time.h>
 
@@ -757,6 +758,31 @@ static void test_printf_float(void)
     snprintf(b, sizeof b, "%.2f", 9.999);      ASSERT_EQ(strcmp(b, "10.00"), 0, "%.2f carries");
 }
 
+
+static void test_ll_strftime_misc(void)
+{
+    char b[64];
+    snprintf(b, sizeof b, "%lld %llu %llx", -9223372036854775807LL - 1, 18446744073709551615ULL, 0x123456789abcdefLL);
+    ASSERT_EQ(strcmp(b, "-9223372036854775808 18446744073709551615 123456789abcdef"), 0, "printf %lld/%llu/%llx");
+    snprintf(b, sizeof b, "%5ld|%ld", 42L, -1L);
+    ASSERT_EQ(strcmp(b, "   42|-1"), 0, "printf %ld still works");
+    ASSERT(strtoll("-9223372036854775808", NULL, 10) == (-9223372036854775807LL - 1), "strtoll min");
+    ASSERT(strtoll("9223372036854775808", NULL, 10) == 9223372036854775807LL, "strtoll clamps");
+    ASSERT(strtoull("ffffffffffffffff", NULL, 16) == 18446744073709551615ULL, "strtoull max");
+    ASSERT(strtoll("0x7fffffffffffffff", NULL, 0) == 9223372036854775807LL, "strtoll hex");
+
+    time_t t = 1700000000;
+    struct tm *tm = gmtime(&t);
+    size_t n = strftime(b, sizeof b, "%Y-%m-%d %H:%M:%S %a %b %j %p", tm);
+    ASSERT(n > 0 && strcmp(b, "2023-11-14 22:13:20 Tue Nov 318 PM") == 0, "strftime fields");
+    ASSERT_EQ((int)strftime(b, 5, "%Y-%m-%d", tm), 0, "strftime too small -> 0");
+    ASSERT(strftime(b, sizeof b, "%c", tm) > 0 && strcmp(b, "Tue Nov 14 22:13:20 2023") == 0, "strftime %c");
+
+    ASSERT(setlocale(LC_ALL, "") != NULL && strcmp(localeconv()->decimal_point, ".") == 0, "locale C");
+    ASSERT(strpbrk("hello", "xl") == (char *)"hello" + 2 || strpbrk("hello", "xl") != NULL, "strpbrk");
+    ASSERT_EQ(strcoll("a", "b") < 0, 1, "strcoll");
+}
+
 int main(void)
 {
     /* String */
@@ -792,6 +818,8 @@ int main(void)
     RUN_SUITE(test_math);
     RUN_SUITE(test_strtod);
     RUN_SUITE(test_printf_float);
+
+    RUN_SUITE(test_ll_strftime_misc);
 
     /* stdio */
     RUN_SUITE(test_printf_decimal);

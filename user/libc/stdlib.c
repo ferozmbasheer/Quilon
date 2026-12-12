@@ -448,3 +448,58 @@ double strtod(const char *s, char **end)
 }
 
 double atof(const char *s) { return strtod(s, (char **)0); }
+
+int system(const char *cmd) { return cmd ? -1 : 0; }   /* no shell to run */
+
+long long llabs(long long v) { return v < 0 ? -v : v; }
+
+/* strtoll/strtoull: same grammar as strtol, 64-bit accumulator. */
+static unsigned long long parse_ull(const char *s, char **end, int base, int *neg, int *over)
+{
+    const char *p = s;
+    while (is_space(*p)) p++;
+    *neg = 0;
+    if (*p == '-') { *neg = 1; p++; } else if (*p == '+') p++;
+    if ((base == 0 || base == 16) && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')
+        && ((p[2] >= '0' && p[2] <= '9') || ((p[2] | 32) >= 'a' && (p[2] | 32) <= 'f'))) {
+        p += 2; base = 16;
+    } else if (base == 0) {
+        base = (p[0] == '0') ? 8 : 10;
+    }
+    unsigned long long v = 0;
+    int any = 0;
+    *over = 0;
+    for (;; p++) {
+        int d;
+        if (*p >= '0' && *p <= '9') d = *p - '0';
+        else if ((*p | 32) >= 'a' && (*p | 32) <= 'z') d = (*p | 32) - 'a' + 10;
+        else break;
+        if (d >= base) break;
+        any = 1;
+        if (v > (0xFFFFFFFFFFFFFFFFull - (unsigned)d) / (unsigned)base) *over = 1;
+        else v = v * (unsigned)base + (unsigned)d;
+    }
+    if (end) *end = (char *)(any ? p : s);
+    return v;
+}
+
+unsigned long long strtoull(const char *s, char **end, int base)
+{
+    int neg, over;
+    unsigned long long v = parse_ull(s, end, base, &neg, &over);
+    if (over) { errno = ERANGE; return 0xFFFFFFFFFFFFFFFFull; }
+    return neg ? 0ull - v : v;
+}
+
+long long strtoll(const char *s, char **end, int base)
+{
+    int neg, over;
+    unsigned long long v = parse_ull(s, end, base, &neg, &over);
+    if (over || v > (neg ? 0x8000000000000000ull : 0x7FFFFFFFFFFFFFFFull)) {
+        errno = ERANGE;
+        return neg ? LLONG_MIN : LLONG_MAX;
+    }
+    return neg ? (long long)(0ull - v) : (long long)v;
+}
+
+long long atoll(const char *s) { return strtoll(s, (char **)0, 10); }

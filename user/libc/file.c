@@ -10,6 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
+#include <signal.h>
 
 struct _FILE {
     int  fd;
@@ -109,9 +110,58 @@ int fclose(FILE *f)
     return rc;
 }
 
+/* stdin is the raw keyboard (or a terminal-window pipe): one byte per read(),
+ * no echo, Enter arrives as '\r'.  Give it a tiny line discipline -- echo,
+ * backspace, Ctrl-C, Ctrl-D, arrow-key escapes dropped -- and deliver whole
+ * lines ending in '\n', like a cooked tty. */
+static int tty_fill(FILE *f)
+{
+    int n = 0;
+    char c;
+    f->rpos = f->rlen = 0;
+    for (;;) {
+        if (read(f->fd, &c, 1) <= 0) {
+            if (n == 0) { f->eof = 1; return 0; }
+            break;
+        }
+        if (c == '\r' || c == '\n') {
+            write(STDOUT_FILENO, "\r\n", 2);
+            f->buf[n++] = '\n';
+            break;
+        }
+        if ((c == '\b' || c == 127)) {
+            if (n > 0) { n--; write(STDOUT_FILENO, "\b \b", 3); }
+            continue;
+        }
+        if (c == 0x03) {                       /* Ctrl-C */
+            write(STDOUT_FILENO, "^C\r\n", 4);
+            kill(getpid(), SIGINT);
+            n = 0;
+            f->buf[n++] = '\n';
+            break;
+        }
+        if (c == 0x04) {                       /* Ctrl-D: EOF on an empty line */
+            if (n == 0) { f->eof = 1; return 0; }
+            break;
+        }
+        if (c == 0x1b) {                       /* ESC [ x  (arrows etc.): drop */
+            char d;
+            if (read(f->fd, &d, 1) > 0 && d == '[') {
+                while (read(f->fd, &d, 1) > 0 && d >= '0' && d <= '?') ;
+            }
+            continue;
+        }
+        if ((unsigned char)c < 32) continue;
+        if (n < BUFSIZ - 1) { f->buf[n++] = c; write(STDOUT_FILENO, &c, 1); }
+    }
+    f->rlen = n;
+    return n;
+}
+
 /* Refill the read buffer; returns bytes available (0 at EOF/error). */
 static int fill(FILE *f)
 {
+    if (f->fd == 0) return tty_fill(f);
     if (f->wmode) { if (flush_write(f)) return 0; f->wmode = 0; }
     int n = read(f->fd, f->buf, BUFSIZ);
     if (n < 0) { f->err = 1; n = 0; }
@@ -260,3 +310,27 @@ int  setvbuf(FILE *f, char *buf, int mode, size_t size)
     return 0;
 }
 int  remove(const char *path) { return fremove(path); }
+
+FILE *freopen(const char *path, const char *mode, FILE *f)
+{
+    if (!path) return f;                     /* mode change: unsupported */
+    FILE *n = fopen(path, mode);
+    if (!n) { fclose(f); return NULL; }
+    int slot = (int)(n - pool);
+    FILE keep = *n;
+    pool_used[slot] = 0;                     /* n's slot is free again */
+    if (f->fd > 2) fclose(f); else fflush(f);
+    *f = keep;
+    int fi = (int)(f - pool);
+    if (fi >= 0 && fi < MAX_OPEN) pool_used[fi] = 1;
+    return f;
+}
+
+FILE *tmpfile(void) { errno = ENOSYS; return NULL; }
+char *tmpnam(char *buf) { (void)buf; errno = ENOSYS; return NULL; }
+
+void perror(const char *msg)
+{
+    if (msg && *msg) fprintf(stderr, "%s: ", msg);
+    fprintf(stderr, "%s\n", strerror(errno));
+}

@@ -25,6 +25,9 @@ void  *memchr(const void *p, int c, size_t n);
 size_t strspn(const char *s, const char *set);
 size_t strcspn(const char *s, const char *set);
 char  *strdup(const char *s);
+int    strcoll(const char *a, const char *b);
+char  *strpbrk(const char *s, const char *set);
+size_t strnlen(const char *s, size_t max);
 char  *strerror(int errnum);
 
 #endif /* _STRING_H */

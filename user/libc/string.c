@@ -175,3 +175,18 @@ char *strerror(int e)
     default:     return "Unknown error";
     }
 }
+
+int strcoll(const char *a, const char *b) { return strcmp(a, b); }
+
+char *strpbrk(const char *s, const char *set)
+{
+    for (; *s; s++) if (strchr(set, *s)) return (char *)s;
+    return (char *)0;
+}
+
+size_t strnlen(const char *s, size_t max)
+{
+    size_t n = 0;
+    while (n < max && s[n]) n++;
+    return n;
+}

@@ -63,5 +63,12 @@ void   clearerr(FILE *f);
 int    fileno(FILE *f);
 int    setvbuf(FILE *f, char *buf, int mode, size_t size);
 int    remove(const char *path);
+int    rename(const char *oldpath, const char *newpath);
+FILE  *freopen(const char *path, const char *mode, FILE *f);
+FILE  *tmpfile(void);                 /* unsupported: always NULL */
+char  *tmpnam(char *buf);             /* unsupported: always NULL */
+void   perror(const char *msg);
+#define L_tmpnam 32
+#define FILENAME_MAX 128
 
 #endif /* _STDIO_H */

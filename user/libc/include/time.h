@@ -14,4 +14,5 @@ struct tm *gmtime(const time_t *t);
 struct tm *localtime(const time_t *t);   /* == gmtime */
 time_t     mktime(struct tm *tm);
 double     difftime(time_t a, time_t b);
+size_t     strftime(char *out, size_t max, const char *fmt, const struct tm *tm);
 #endif

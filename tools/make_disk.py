@@ -28,7 +28,7 @@ ELF_PATHS = sys.argv[2:]
 
 # ── Disk geometry ─────────────────────────────────────────────────────────────
 SS    = 512   # bytes per sector
-TOTAL = 2048  # total sectors → 1 MB image
+TOTAL = 8192  # total sectors → 4 MB image (Lua alone is ~280 KB)
 
 # ── BPB parameters ────────────────────────────────────────────────────────────
 BPS  = 512   # bytes per sector
@@ -36,7 +36,7 @@ SPC  = 1     # sectors per cluster
 RSC  = 1     # reserved sector count (sector 0 = boot)
 NF   = 2     # number of FAT copies
 REC  = 64    # root entry count (64 × 32 B = 4 sectors)
-SPF  = 4     # sectors per FAT (1024 FAT16 entries — enough for 1 MB)
+SPF  = 32    # sectors per FAT (8192 FAT16 entries — enough for 4 MB)
 
 # ── Derived layout ────────────────────────────────────────────────────────────
 FAT_LBA   = RSC

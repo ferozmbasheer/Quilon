@@ -57,6 +57,9 @@ PROG_ELFS := $(foreach d,$(PROG_DIRS),$(d)/$(d).elf) wm/wm.elf
 # Assembly demo: lives at user/hello.S, defines its own _start, no libc.
 ASM_ELFS = hello.elf
 
+# Extra data files copied onto both disk images (name = uppercased basename).
+DATA_FILES = lua/test.lua
+
 # Disk image path (override: make disk DISK=/path/to/disk.img)
 DISK ?= ../disk.img
 
@@ -84,11 +87,19 @@ hello.elf: hello.o link.ld
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 # ── Per-program link rule (generated for each discovered directory) ────────────
+# A program may also keep extra sources in <dir>/src/*.c (e.g. user/lua, a
+# vendored third-party tree); they are compiled with the same flags and linked in.
 define PROG_link
-$(1)/$(1).elf: $$(CRT0_O) $(1)/main.o $$(LIBGFX_A) $$(LIBC_A) link.ld
-	$$(CC) $$(LDFLAGS) -o $$@ $$(CRT0_O) $(1)/main.o $$(LDLIBS)
+$(1)_SRCOBJS := $$(patsubst %.c,%.o,$$(wildcard $(1)/src/*.c))
+$(1)/$(1).elf: $$(CRT0_O) $(1)/main.o $$($(1)_SRCOBJS) $$(LIBGFX_A) $$(LIBC_A) link.ld
+	$$(CC) $$(LDFLAGS) -o $$@ $$(CRT0_O) $(1)/main.o $$($(1)_SRCOBJS) $$(LDLIBS)
+$(1)/src/%.o: $(1)/src/%.c
+	$$(CC) $$(CFLAGS) -c -o $$@ $$<
 endef
 $(foreach d,$(PROG_DIRS),$(eval $(call PROG_link,$(d))))
+
+# Lua (ROADMAP3 17.1): vendored C99 sources; only the include path and dialect differ.
+lua/%.o: CFLAGS += -std=gnu99 -Ilua/src -Wno-unused-function -Wno-misleading-indentation
 
 # ── Desktop wallpaper (ROADMAP3 18.5) ────────────────────────────────────────
 # The disk gets /desktop.bmp, which the WM loads at startup:
@@ -114,7 +125,7 @@ endif
 
 # ── Disk image ────────────────────────────────────────────────────────────────
 disk: all $(WALLPAPER_FILES)
-	python3 ../tools/make_disk.py $(DISK) $(ASM_ELFS) $(PROG_ELFS) $(WALLPAPER_FILES)
+	python3 ../tools/make_disk.py $(DISK) $(ASM_ELFS) $(PROG_ELFS) $(WALLPAPER_FILES) $(DATA_FILES)
 
 # ext2 image with the same contents (section 16.2).  Needs mke2fs on the host.
 # The kernel probes ext2 before FAT16, so booting with this image attached
@@ -122,7 +133,7 @@ disk: all $(WALLPAPER_FILES)
 EXT2_DISK ?= ../ext2.img
 
 ext2disk: all $(WALLPAPER_FILES)
-	python3 ../tools/make_ext2_disk.py $(EXT2_DISK) $(ASM_ELFS) $(PROG_ELFS) $(WALLPAPER_FILES)
+	python3 ../tools/make_ext2_disk.py $(EXT2_DISK) $(ASM_ELFS) $(PROG_ELFS) $(WALLPAPER_FILES) $(DATA_FILES)
 
 # ── WM: bundles the compositor + all graphical apps into one ELF ─────────────
 # Apps are clone(CLONE_VM) threads; no IPC needed — they share WM heap.
@@ -162,7 +173,7 @@ WM_OBJS = wm/main.o wm/wm_compositor.o wm/power_app.o wm/widgets.o \
 wm/wm.elf: $(CRT0_O) $(WM_OBJS) $(LIBGFX_A) $(LIBC_A) link.ld
 	$(CC) $(LDFLAGS) -o $@ $(CRT0_O) $(WM_OBJS) $(LDLIBS)
 
-PROG_OBJS := $(foreach d,$(PROG_DIRS),$(d)/main.o)
+PROG_OBJS := $(foreach d,$(PROG_DIRS),$(d)/main.o) $(patsubst %.c,%.o,$(wildcard */src/*.c))
 
 # ── Header dependencies ───────────────────────────────────────────────────────
 # Pull in the .d files written by -MMD (missing ones are ignored on a clean

@@ -25,10 +25,10 @@
 /* -- Internal helpers --------------------------------------------------- */
 
 /* Convert unsigned int to string in `base`; return length written. */
-static int uint_to_str(char *out, unsigned long v, int base, int upper)
+static int uint_to_str(char *out, unsigned long long v, int base, int upper)
 {
     const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
-    char tmp[34];
+    char tmp[68];
     int  i = 0;
 
     if (v == 0) {
@@ -37,8 +37,8 @@ static int uint_to_str(char *out, unsigned long v, int base, int upper)
         return 1;
     }
     while (v > 0) {
-        tmp[i++] = digits[v % (unsigned long)base];
-        v /= (unsigned long)base;
+        tmp[i++] = digits[v % (unsigned)base];
+        v /= (unsigned)base;
     }
     /* reverse into out */
     for (int j = 0; j < i; j++)
@@ -218,15 +218,16 @@ static int fmt_core(sink_t *k, const char *fmt, va_list ap)
         }
         int lng = 0;   /* 0 = int, 1 = long, -1 = short, -2 = char */
         for (;;) {
-            if      (*fmt == 'l') lng = 1;
+            if      (*fmt == 'l') lng = (lng == 1) ? 3 : 1;   /* l, then ll */
             else if (*fmt == 'h') lng = (lng == -1) ? -2 : -1;
             else if (*fmt == 'z' || *fmt == 't') lng = 1;
+            else if (*fmt == 'j') lng = 3;
             else if (*fmt == 'L') lng = 2;
             else break;
             fmt++;
         }
 
-        char  tmp[40];
+        char  tmp[72];
         char  fbuf[FP_MAXPREC + 360];
         int   isfloat = 0;
         const char *body = tmp;
@@ -239,17 +240,19 @@ static int fmt_core(sink_t *k, const char *fmt, va_list ap)
 
         switch (conv) {
         case 'd': case 'i': {
-            long v = (lng == 1) ? va_arg(ap, long) : va_arg(ap, int);
+            long long v = (lng == 3) ? va_arg(ap, long long)
+                        : (lng == 1) ? va_arg(ap, long) : va_arg(ap, int);
             if (lng == -1) v = (short)v; else if (lng == -2) v = (signed char)v;
-            unsigned long u = (v < 0) ? 0ul - (unsigned long)v : (unsigned long)v;
+            unsigned long long u = (v < 0) ? 0ull - (unsigned long long)v : (unsigned long long)v;
             sign = (v < 0) ? '-' : plus ? '+' : space ? ' ' : 0;
             n = uint_to_str(tmp, u, 10, 0);
             numeric = 1;
             break;
         }
         case 'u': case 'x': case 'X': case 'o': {
-            unsigned long v = (lng == 1) ? va_arg(ap, unsigned long)
-                                         : va_arg(ap, unsigned int);
+            unsigned long long v = (lng == 3) ? va_arg(ap, unsigned long long)
+                                 : (lng == 1) ? va_arg(ap, unsigned long)
+                                              : va_arg(ap, unsigned int);
             if (lng == -1) v = (unsigned short)v; else if (lng == -2) v = (unsigned char)v;
             int base = (conv == 'u') ? 10 : (conv == 'o') ? 8 : 16;
             n = uint_to_str(tmp, v, base, conv == 'X');
@@ -275,7 +278,7 @@ static int fmt_core(sink_t *k, const char *fmt, va_list ap)
             break;
         }
         case 'p': {
-            unsigned long v = (unsigned long)va_arg(ap, void *);
+            unsigned long long v = (unsigned long)va_arg(ap, void *);
             n = uint_to_str(tmp, v, 16, 0);
             prefix = "0x";
             numeric = 1;

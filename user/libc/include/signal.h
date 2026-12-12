@@ -15,6 +15,7 @@
 #define SIGTERM  15     /* kill's default */
 #define SIGCHLD  17
 
+typedef int sig_atomic_t;
 typedef void (*sighandler_t)(int);
 
 #define SIG_DFL ((sighandler_t)0)
