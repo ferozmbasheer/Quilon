@@ -30,6 +30,8 @@
 #include <string.h>
 #include <errno.h>
 #include <limits.h>
+#include <math.h>
+#include <float.h>
 
 /* -- Block header ------------------------------------------------------- */
 
@@ -376,3 +378,73 @@ void abort(void)
 }
 
 char *getenv(const char *name) { (void)name; return (char *)0; }   /* no environment */
+
+/* -- strtod ---------------------------------------------------------------- *
+ * Decimal mantissa accumulated in 80-bit long double (up to 19 significant
+ * digits exactly), scaled by 10^exp via binary exponentiation.  Handles
+ * inf/infinity/nan; hex floats are not supported. */
+static int lower_(int c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
+
+static int match_word(const char *p, const char *w)
+{
+    int i = 0;
+    while (w[i] && lower_(p[i]) == w[i]) i++;
+    return w[i] == '\0' ? i : 0;
+}
+
+double strtod(const char *s, char **end)
+{
+    const char *p = s;
+    while (is_space(*p)) p++;
+    int neg = 0;
+    if (*p == '-') { neg = 1; p++; } else if (*p == '+') p++;
+
+    int k;
+    if ((k = match_word(p, "infinity")) || (k = match_word(p, "inf"))) {
+        if (end) *end = (char *)(p + k);
+        return neg ? -HUGE_VAL : HUGE_VAL;
+    }
+    if ((k = match_word(p, "nan"))) {
+        if (end) *end = (char *)(p + k);
+        return NAN;
+    }
+
+    long double m = 0;
+    int any = 0, dexp = 0, sig = 0;
+    for (; *p >= '0' && *p <= '9'; p++) {
+        any = 1;
+        if (sig < 19) { m = m * 10 + (*p - '0'); if (m != 0) sig++; }
+        else dexp++;
+    }
+    if (*p == '.') {
+        p++;
+        for (; *p >= '0' && *p <= '9'; p++) {
+            any = 1;
+            if (sig < 19) { m = m * 10 + (*p - '0'); if (m != 0) sig++; dexp--; }
+        }
+    }
+    if (!any) { if (end) *end = (char *)s; return 0.0; }
+
+    if ((*p | 32) == 'e') {
+        const char *q = p + 1;
+        int eneg = 0, ev = 0, edig = 0;
+        if (*q == '-') { eneg = 1; q++; } else if (*q == '+') q++;
+        for (; *q >= '0' && *q <= '9'; q++) { edig = 1; if (ev < 100000) ev = ev * 10 + (*q - '0'); }
+        if (edig) { dexp += eneg ? -ev : ev; p = q; }
+    }
+    if (end) *end = (char *)p;
+
+    long double r = m;
+    if (m != 0) {
+        long double sc = 1, b = 10;
+        int e = dexp < 0 ? -dexp : dexp;
+        if (e > 5000) e = 5000;
+        while (e) { if (e & 1) sc *= b; b *= b; e >>= 1; }
+        r = dexp < 0 ? r / sc : r * sc;
+    }
+    double d = (double)r;
+    if (isinf(d)) errno = ERANGE;
+    return neg ? -d : d;
+}
+
+double atof(const char *s) { return strtod(s, (char **)0); }

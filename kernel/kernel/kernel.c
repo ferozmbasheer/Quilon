@@ -1,3 +1,4 @@
+#include <kernel/fpu.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -293,6 +294,7 @@ void kernel_main(void) {
 	terminal_initialize();
 	keyboard_initialize();
 	scheduler_initialize();
+	fpu_init();
 	process_init();
 	pit_initialize(100); /* 100 Hz  - 10 ms tick */
 	syscall_initialize();

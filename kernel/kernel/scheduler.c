@@ -8,6 +8,7 @@
 #include <kernel/paging.h>
 #include <kernel/gdt.h>
 /* context_switch is defined in arch/i386/boot.S */
+#include <kernel/fpu.h>
 extern void context_switch(uint32_t *prev_esp_ptr, uint32_t next_esp_val);
 #endif
 
@@ -144,6 +145,7 @@ void scheduler_tick(void)
      * executing on next's kernel stack.  For an existing process, the
      * return goes back through pit_tick -> irq0_handler -> irq0 -> iret.
      * For a new process, it goes to process_first_run (boot.S).        */
+    fpu_switch(prev, next);
     context_switch(&prev->kernel_esp, next->kernel_esp);
 
 #else  /* host / unit-test build */
@@ -196,6 +198,7 @@ void scheduler_yield(void)
     if (prev->state == PROC_RUNNING) prev->state = PROC_READY;
     next->state = PROC_RUNNING;
 
+    fpu_switch(prev, next);
     context_switch(&prev->kernel_esp, next->kernel_esp);
 #endif
 }

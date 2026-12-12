@@ -1619,8 +1619,11 @@ they should land before ported programs start relying on them:
 > `time/clock/gmtime/mktime`, `atexit` (exit now runs handlers; asm stub is
 > `_exit`), `abort`, `getenv` (stub). Slice 3 done: `FILE*` stdio (`file.c`:
 > fopen/fclose/fread/fwrite/fgets/fgetc/ungetc/fputs/fprintf/fseek/ftell/
-> fflush/feof, stdin/stdout/stderr). Remaining: `%f %g %e` + `strtod`, `math.h`,
-> `float.h`.
+> fflush/feof, stdin/stdout/stderr). Slice 4 done: floating point -- `math.h` (x87
+> libm, `math.c`), `float.h`, `strtod`/`atof`, `%f %e %g` in the printf core,
+> and **eager x87 save/restore per process** in the kernel (`fpu.c`, `fpu_switch`
+> before every `context_switch`; ktest shows it failing without the fix). The
+> libc 17.0.3 table is now complete; what's left of 17.0 is the writable root.
 
 Lua's minimum needs, none of which exist today:
 

@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <math.h>
 
 /* -- Internal helpers --------------------------------------------------- */
 
@@ -44,6 +45,126 @@ static int uint_to_str(char *out, unsigned long v, int base, int upper)
         out[j] = tmp[i - 1 - j];
     out[i] = '\0';
     return i;
+}
+
+
+/* -- Floating point formatting ------------------------------------------- *
+ * Digits are produced in 80-bit long double: scale to [1,10), multiply by
+ * 10^(nd-1), round to an integer of nd digits (nd <= 17 is exact enough for
+ * "%.14g" and friends; beyond that the tail is zero-filled). */
+static long double pow10l_(int k)
+{
+    long double r = 1.0L, b = 10.0L;
+    int neg = k < 0;
+    if (neg) k = -k;
+    while (k) { if (k & 1) r *= b; b *= b; k >>= 1; }
+    return neg ? 1.0L / r : r;
+}
+
+/* x > 0, finite.  Writes exactly nd (1..17) digits to dig, returns the
+ * decimal exponent of the first digit. */
+static int sig_digits(long double x, int nd, char *dig)
+{
+    int e = (int)floor(log10((double)x));
+    if (e > 4900) e = 4900;
+    long double sc = x / pow10l_(e);
+    if (sc >= 10.0L) { sc /= 10.0L; e++; }
+    else if (sc < 1.0L) { sc *= 10.0L; e--; }
+    unsigned long long n = (unsigned long long)(sc * pow10l_(nd - 1) + 0.5L);
+    unsigned long long lim = 1;
+    for (int i = 0; i < nd; i++) lim *= 10;
+    if (n >= lim) { n /= 10; e++; }
+    for (int i = nd - 1; i >= 0; i--) { dig[i] = (char)('0' + n % 10); n /= 10; }
+    return e;
+}
+
+#define FP_MAXPREC 50
+
+/* Format |x| (finite, >= 0) for conversion c in f/e/g into out; returns length. */
+static int fmt_float(char *out, char c, int prec, int alt, long double x)
+{
+    int upper = (c == 'E' || c == 'G' || c == 'F');
+    c = (char)(c | 32);
+    if (prec < 0) prec = 6;
+    if (prec > FP_MAXPREC) prec = FP_MAXPREC;
+    if (c == 'g' && prec == 0) prec = 1;
+
+    char dig[18];
+    int e10 = 0, nd = 0;           /* nd: significant digits generated  */
+    int zero = (x == 0);
+    int use_e = (c == 'e');
+    int p = prec;                  /* digits after the point in the output */
+
+    if (c == 'g') {
+        if (zero) { e10 = 0; }
+        else {
+            nd = prec > 17 ? 17 : prec;
+            e10 = sig_digits(x, nd, dig);
+        }
+        use_e = (e10 < -4 || e10 >= prec);
+        p = use_e ? prec - 1 : prec - 1 - e10;
+    }
+
+    char buf[FP_MAXPREC + 340];
+    int len = 0;
+    if (use_e) {
+        if (!zero && c == 'e') { nd = (prec + 1 > 17) ? 17 : prec + 1; e10 = sig_digits(x, nd, dig); }
+        buf[len++] = zero ? '0' : dig[0];
+        int frac = p;
+        if (frac > 0 || alt) buf[len++] = '.';
+        for (int i = 1; i <= frac; i++) buf[len++] = (!zero && i < nd) ? dig[i] : '0';
+        buf[len++] = upper ? 'E' : 'e';
+        int ee = zero ? 0 : e10;
+        buf[len++] = ee < 0 ? '-' : '+';
+        if (ee < 0) ee = -ee;
+        if (ee >= 100) buf[len++] = (char)('0' + ee / 100);
+        buf[len++] = (char)('0' + ee / 10 % 10);
+        buf[len++] = (char)('0' + ee % 10);
+    } else {
+        /* fixed: digits before the point from e10 (>=0) else a single 0 */
+        if (!zero && c == 'f') {
+            int want = floor(log10((double)x)) + 1 + prec;     /* tentative */
+            if (want > 17) want = 17;
+            if (want >= 1) { nd = want; e10 = sig_digits(x, nd, dig); }
+            else if (want == 0) {
+                char d1[2]; int e1 = sig_digits(x, 1, d1);
+                /* round up to one unit in the last place if >= 5 * 10^-(prec+1) */
+                if (e1 == -prec - 1 && d1[0] >= '5') { dig[0] = '1'; nd = 1; e10 = -prec; }
+                else zero = 1;
+            } else zero = 1;
+            if (!zero && e10 + 1 + prec < 1) zero = 1;
+        }
+        int ip = (!zero && e10 >= 0) ? e10 + 1 : 1;
+        for (int i = 0; i < ip; i++)
+            buf[len++] = (!zero && e10 >= 0 && i < nd) ? dig[i] : '0';
+        if (p > 0 || alt) buf[len++] = '.';
+        for (int i = 0; i < p; i++) {
+            char d = '0';
+            if (!zero) {
+                /* first digit has place 10^e10, so the i-th fractional digit
+                 * (place 10^-(i+1)) is dig[e10 + 1 + i]. */
+                int di = e10 + 1 + i;
+                if (di >= 0 && di < nd) d = dig[di];
+            }
+            buf[len++] = d;
+        }
+    }
+    if (c == 'g' && !alt) {                  /* strip trailing zeros */
+        int mant_end = len;
+        int epos = -1;
+        for (int i = 0; i < len; i++) if (buf[i] == 'e' || buf[i] == 'E') { epos = i; mant_end = i; break; }
+        int has_dot = 0;
+        for (int i = 0; i < mant_end; i++) if (buf[i] == '.') has_dot = 1;
+        if (has_dot) {
+            int j = mant_end;
+            while (j > 0 && buf[j - 1] == '0') j--;
+            if (j > 0 && buf[j - 1] == '.') j--;
+            if (epos >= 0) { memmove(buf + j, buf + epos, (size_t)(len - epos)); len = j + (len - epos); }
+            else len = j;
+        }
+    }
+    memcpy(out, buf, (size_t)len);
+    return len;
 }
 
 /* -- Formatter core ------------------------------------------------------ *
@@ -100,11 +221,14 @@ static int fmt_core(sink_t *k, const char *fmt, va_list ap)
             if      (*fmt == 'l') lng = 1;
             else if (*fmt == 'h') lng = (lng == -1) ? -2 : -1;
             else if (*fmt == 'z' || *fmt == 't') lng = 1;
+            else if (*fmt == 'L') lng = 2;
             else break;
             fmt++;
         }
 
         char  tmp[40];
+        char  fbuf[FP_MAXPREC + 360];
+        int   isfloat = 0;
         const char *body = tmp;
         int   n = 0;          /* body length (digits, or string chars)  */
         char  sign = 0;       /* '-', '+', ' ' or 0                     */
@@ -132,6 +256,22 @@ static int fmt_core(sink_t *k, const char *fmt, va_list ap)
             if (alt && v) prefix = (conv == 'x') ? "0x" : (conv == 'X') ? "0X"
                                  : (conv == 'o') ? "0" : "";
             numeric = 1;
+            break;
+        }
+        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': {
+            long double v = (lng == 2) ? va_arg(ap, long double) : (long double)va_arg(ap, double);
+            int neg = signbit((double)v);
+            if (neg) v = -v;
+            sign = neg ? '-' : plus ? '+' : space ? ' ' : 0;
+            isfloat = 1; numeric = 1;
+            body = fbuf;
+            if (isnan((double)v) || isinf((double)v)) {
+                const char *w = isnan((double)v) ? (conv < 'a' ? "NAN" : "nan")
+                                                 : (conv < 'a' ? "INF" : "inf");
+                n = 3; memcpy(fbuf, w, 3); zero = 0;
+            } else {
+                n = fmt_float(fbuf, conv, prec, alt, v);
+            }
             break;
         }
         case 'p': {
@@ -162,7 +302,7 @@ static int fmt_core(sink_t *k, const char *fmt, va_list ap)
         }
 
         int zeros = 0;     /* extra leading zeros from the precision / '0' flag */
-        if (numeric) {
+        if (numeric && !isfloat) {
             if (prec >= 0) { zero = 0; if (prec > n) zeros = prec - n; }
             if (prec == 0 && n == 1 && tmp[0] == '0' && conv != 'p') n = 0;
         }

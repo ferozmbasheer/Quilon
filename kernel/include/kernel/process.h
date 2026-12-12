@@ -86,6 +86,15 @@ typedef struct process {
     uint32_t     kernel_esp;
 
     /*
+     * x87 FPU state (fnsave image), saved/restored eagerly at every context
+     * switch by fpu_switch() (kernel/arch/i386/fpu.c).  fpu_valid = 0 means
+     * "never saved": the process starts from a freshly initialised FPU.
+     * ROADMAP3 17.0.3: ported programs (Lua, TinyCC) use floating point.
+     */
+    uint8_t      fpu_state[108];
+    uint8_t      fpu_valid;
+
+    /*
      * Physical address of this process's page directory.
      *
      * Created by paging_create_address_space() and written into CR3 on

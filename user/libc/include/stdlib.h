@@ -17,6 +17,8 @@ void  *calloc(size_t n, size_t size);
 void  *realloc(void *ptr, size_t size);
 int    atoi(const char *s);
 long   atol(const char *s);
+double strtod(const char *s, char **end);
+double atof(const char *s);
 long   strtol(const char *s, char **end, int base);
 unsigned long strtoul(const char *s, char **end, int base);
 int    abs(int v);

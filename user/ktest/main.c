@@ -28,6 +28,7 @@
 #include <gfx.h>
 #include <signal.h>
 #include <setjmp.h>
+#include <math.h>
 
 static int failures;
 static int me_pid;
@@ -724,6 +725,56 @@ static void test_file_stdio(void)
     fremove("stdiotst");
 }
 
+/* x87 on the real i386 target + per-process FPU state across context switches
+ * (17.0.3).  Parent and child each run a long float loop with a different
+ * seed while the timer preempts them; if the kernel did not save/restore the
+ * FPU, the accumulators would be corrupted. */
+static double fp_work(double seed)
+{
+    /* The accumulator stays on the x87 stack for the whole loop (st0), so a
+     * context switch that does not save the FPU corrupts it. */
+    double out;
+    __asm__ volatile (
+        "fldl  %1\n"
+        "movl  $1, %%ecx\n"
+        "1:\n"
+        "pushl %%ecx\n"
+        "fiaddl (%%esp)\n"
+        "addl  $4, %%esp\n"
+        "incl  %%ecx\n"
+        "cmpl  $3000000, %%ecx\n"
+        "jle   1b\n"
+        "fstpl %0\n"
+        : "=m"(out) : "m"(seed) : "ecx", "memory", "cc");
+    return out;
+}
+
+static void test_fpu(void)
+{
+    char b[64];
+    snprintf(b, sizeof b, "%.4f %g %e", 3.14159265, 0.5, 12345.678);
+    report("float printf on i386", strcmp(b, "3.1416 0.5 1.234568e+04") == 0);
+    report("libm on i386", sqrt(2.0) > 1.41421 && sqrt(2.0) < 1.41422 &&
+           fabs(sin(M_PI / 6) - 0.5) < 1e-12 && pow(2.0, 10.0) == 1024.0 &&
+           strtod("2.5e3", NULL) == 2500.0);
+
+    int p[2];
+    pipe(p);
+    int pid = fork();
+    if (pid == 0) {
+        double r = fp_work(1000.0);
+        write(p[1], &r, sizeof r);
+        exit(0);
+    }
+    double mine = fp_work(5.0), theirs = 0;
+    read(p[0], &theirs, sizeof theirs);
+    int code;
+    wait(pid, &code);
+    double h = 3000000.0 * 3000001.0 / 2.0;     /* sum of 1..3000000 */
+    report("FPU state is per-process across context switches",
+           mine == 5.0 + h && theirs == 1000.0 + h);
+}
+
 int main(void)
 {
     printf("ktest: kernel regression tests\r\n");
@@ -746,6 +797,7 @@ int main(void)
     test_cwd();
     test_setjmp();
     test_file_stdio();
+    test_fpu();
 
     if (failures == 0) printf("KTEST: ALL PASS\r\n");
     else               printf("KTEST: %d FAILED\r\n", failures);

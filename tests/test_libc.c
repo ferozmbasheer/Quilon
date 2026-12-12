@@ -44,6 +44,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <ctype.h>
+#include <math.h>
 #include <sys/stat.h>
 #include <time.h>
 
@@ -657,6 +658,105 @@ static void test_file_stdio(void)
     ASSERT_EQ(strcmp(out_buf, "hi 5"), 0, "stdout is unbuffered");
 }
 
+
+static int near_(double a, double b, double rel)
+{
+    double d = a - b; if (d < 0) d = -d;
+    double m = b < 0 ? -b : b;
+    return d <= rel * (m > 1e-300 ? m : 1);
+}
+
+static void test_math(void)
+{
+    ASSERT(near_(sqrt(2.0), 1.4142135623730951, 1e-15), "sqrt");
+    ASSERT(floor(-1.5) == -2.0 && floor(2.9) == 2.0, "floor");
+    ASSERT(ceil(-1.5) == -1.0 && ceil(2.1) == 3.0, "ceil");
+    ASSERT(trunc(-2.7) == -2.0, "trunc");
+    ASSERT(floor(5.0) == 5.0, "floor integer");
+    ASSERT(near_(fmod(7.5, 2.0), 1.5, 1e-15), "fmod");
+    ASSERT(near_(fmod(-7.5, 2.0), -1.5, 1e-15), "fmod negative");
+    ASSERT(near_(sin(M_PI / 6), 0.5, 1e-14), "sin");
+    ASSERT(near_(cos(M_PI / 3), 0.5, 1e-14), "cos");
+    ASSERT(near_(tan(M_PI / 4), 1.0, 1e-14), "tan");
+    ASSERT(near_(atan2(1.0, 1.0), M_PI / 4, 1e-15), "atan2");
+    ASSERT(near_(atan2(1.0, -1.0), 3 * M_PI / 4, 1e-15), "atan2 quadrant 2");
+    ASSERT(near_(asin(0.5), M_PI / 6, 1e-14), "asin");
+    ASSERT(near_(acos(0.5), M_PI / 3, 1e-14), "acos");
+    ASSERT(near_(exp(1.0), M_E, 1e-15), "exp(1)");
+    ASSERT(near_(exp(-2.5), 0.0820849986238988, 1e-14), "exp negative");
+    ASSERT(near_(log(M_E), 1.0, 1e-15), "log");
+    ASSERT(near_(log10(1000.0), 3.0, 1e-14), "log10");
+    ASSERT(near_(log2(8.0), 3.0, 1e-14), "log2");
+    ASSERT(pow(2.0, 10.0) == 1024.0, "pow exact integer power");
+    ASSERT(pow(-2.0, 3.0) == -8.0, "pow negative base odd");
+    ASSERT(near_(pow(2.0, 0.5), 1.4142135623730951, 1e-14), "pow fractional");
+    ASSERT(pow(2.0, -2.0) == 0.25, "pow negative exponent");
+    ASSERT(isnan(pow(-2.0, 0.5)), "pow negative base fractional -> NaN");
+    ASSERT(near_(pow(10.0, 100.0), 1e100, 1e-12), "pow big");
+    ASSERT(ldexp(1.5, 4) == 24.0, "ldexp");
+    int e;
+    double m = frexp(24.0, &e);
+    ASSERT(m == 0.75 && e == 5, "frexp");
+    double ip;
+    ASSERT(near_(modf(3.25, &ip), 0.25, 1e-15) && ip == 3.0, "modf");
+    ASSERT(isinf(log(0.0)) && isnan(log(-1.0)), "log edge cases");
+    ASSERT(near_(tanh(0.5), 0.46211715726000974, 1e-12), "tanh");
+}
+
+static void test_strtod(void)
+{
+    char *end;
+    ASSERT(strtod("3.14159", &end) == 3.14159 && *end == 0, "strtod simple");
+    ASSERT(strtod("  -2.5e3xyz", &end) == -2500.0 && *end == 'x', "strtod exponent + end");
+    ASSERT(strtod("1e-2", NULL) == 0.01, "strtod negative exp exact");
+    ASSERT(strtod(".5", NULL) == 0.5, "strtod leading dot");
+    ASSERT(strtod("100", NULL) == 100.0, "strtod integer");
+    ASSERT(near_(strtod("123456789012345678", NULL), 123456789012345678.0, 1e-15), "strtod long mantissa");
+    ASSERT(isinf(strtod("inf", NULL)) && isnan(strtod("nan", NULL)), "strtod inf/nan");
+    const char *bad = "abc";
+    strtod(bad, &end);
+    ASSERT(end == bad, "strtod no digits");
+    ASSERT(strtod("1e", &end) == 1.0 && *end == 'e', "strtod dangling e");
+    ASSERT(atof("2.5") == 2.5, "atof");
+    ASSERT(near_(strtod("1.7976931348623157e308", NULL), 1.7976931348623157e308, 1e-15), "strtod DBL_MAX");
+}
+
+static void test_printf_float(void)
+{
+    char b[400];
+    snprintf(b, sizeof b, "%f", 3.14159265);   ASSERT_EQ(strcmp(b, "3.141593"), 0, "%f default precision");
+    snprintf(b, sizeof b, "%.2f", 2.675);      ASSERT_EQ(strcmp(b, "2.67") == 0 || strcmp(b, "2.68") == 0, 1, "%.2f");
+    snprintf(b, sizeof b, "%.0f", 0.5);        ASSERT(strcmp(b, "0") == 0 || strcmp(b, "1") == 0, "%.0f half");
+    snprintf(b, sizeof b, "%.1f", 0.05);       ASSERT(strcmp(b, "0.1") == 0 || strcmp(b, "0.0") == 0, "%.1f small");
+    snprintf(b, sizeof b, "%f", 0.0);          ASSERT_EQ(strcmp(b, "0.000000"), 0, "%f zero");
+    snprintf(b, sizeof b, "%f", -1.5);         ASSERT_EQ(strcmp(b, "-1.500000"), 0, "%f negative");
+    snprintf(b, sizeof b, "%8.3f|", 3.14159);  ASSERT_EQ(strcmp(b, "   3.142|"), 0, "%f width");
+    snprintf(b, sizeof b, "%-8.1f|", 2.0);     ASSERT_EQ(strcmp(b, "2.0     |"), 0, "%f left");
+    snprintf(b, sizeof b, "%08.2f", -3.14159); ASSERT_EQ(strcmp(b, "-0003.14"), 0, "%f zero pad sign");
+    snprintf(b, sizeof b, "%+.1f", 2.0);       ASSERT_EQ(strcmp(b, "+2.0"), 0, "%f plus");
+    snprintf(b, sizeof b, "%f", 123456789.125);ASSERT_EQ(strcmp(b, "123456789.125000"), 0, "%f large");
+    snprintf(b, sizeof b, "%.0f", 1e15);       ASSERT_EQ(strcmp(b, "1000000000000000"), 0, "%.0f 1e15");
+    snprintf(b, sizeof b, "%e", 12345.678);    ASSERT_EQ(strcmp(b, "1.234568e+04"), 0, "%e");
+    snprintf(b, sizeof b, "%.2E", 0.000123);   ASSERT_EQ(strcmp(b, "1.23E-04"), 0, "%E small");
+    snprintf(b, sizeof b, "%e", 0.0);          ASSERT_EQ(strcmp(b, "0.000000e+00"), 0, "%e zero");
+    snprintf(b, sizeof b, "%g", 100000.0);     ASSERT_EQ(strcmp(b, "100000"), 0, "%g 1e5");
+    snprintf(b, sizeof b, "%g", 1000000.0);    ASSERT_EQ(strcmp(b, "1e+06"), 0, "%g 1e6 switches to exp");
+    snprintf(b, sizeof b, "%g", 0.0001);       ASSERT_EQ(strcmp(b, "0.0001"), 0, "%g 1e-4");
+    snprintf(b, sizeof b, "%g", 0.00001);      ASSERT_EQ(strcmp(b, "1e-05"), 0, "%g 1e-5");
+    snprintf(b, sizeof b, "%g", 3.5);          ASSERT_EQ(strcmp(b, "3.5"), 0, "%g strips zeros");
+    snprintf(b, sizeof b, "%g", 0.0);          ASSERT_EQ(strcmp(b, "0"), 0, "%g zero");
+    snprintf(b, sizeof b, "%.14g", 3.14159265358979); ASSERT_EQ(strcmp(b, "3.1415926535898"), 0, "%.14g (Lua)");
+    snprintf(b, sizeof b, "%.14g", 0.1);       ASSERT_EQ(strcmp(b, "0.1"), 0, "%.14g 0.1");
+    snprintf(b, sizeof b, "%.14g", 1e100);     ASSERT_EQ(strcmp(b, "1e+100"), 0, "%.14g 1e100");
+    snprintf(b, sizeof b, "%.14g", 123456789012.0); ASSERT_EQ(strcmp(b, "123456789012"), 0, "%.14g integer-valued");
+    snprintf(b, sizeof b, "%g", 1.0 / 3.0);    ASSERT_EQ(strcmp(b, "0.333333"), 0, "%g one third");
+    snprintf(b, sizeof b, "%f %f", INFINITY, -INFINITY); ASSERT_EQ(strcmp(b, "inf -inf"), 0, "%f inf");
+    snprintf(b, sizeof b, "%F", NAN);          ASSERT_EQ(strcmp(b, "NAN"), 0, "%F nan");
+    snprintf(b, sizeof b, "%.3f", 1e300 > 0 ? 0.0004 : 0); ASSERT_EQ(strcmp(b, "0.000"), 0, "%.3f rounds to zero");
+    snprintf(b, sizeof b, "%.3f", 0.0006);     ASSERT_EQ(strcmp(b, "0.001"), 0, "%.3f rounds up from below");
+    snprintf(b, sizeof b, "%.2f", 9.999);      ASSERT_EQ(strcmp(b, "10.00"), 0, "%.2f carries");
+}
+
 int main(void)
 {
     /* String */
@@ -688,6 +788,10 @@ int main(void)
     RUN_SUITE(test_atexit);
 
     RUN_SUITE(test_file_stdio);
+
+    RUN_SUITE(test_math);
+    RUN_SUITE(test_strtod);
+    RUN_SUITE(test_printf_float);
 
     /* stdio */
     RUN_SUITE(test_printf_decimal);

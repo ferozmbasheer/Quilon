@@ -93,6 +93,7 @@ process_t *process_create(const char *name, uint32_t entry, uint32_t cr3)
         for (int f = 0; f < PROC_MAX_FDS; f++) p->fdmap[f] = -1;
         p->cwd[0] = '/'; p->cwd[1] = '\0';
         p->last_errno      = 0;
+        p->fpu_valid       = 0;   /* new process starts with a fresh FPU */
         p->pending_signals = 0;
         p->fg_child        = -1;
         p->wake_tick       = 0;
@@ -295,6 +296,7 @@ void process_reap(process_t *p)
     if (!p || p->state == PROC_UNUSED) return;
     uint32_t cr3 = p->cr3;
     p->state = PROC_UNUSED;
+    p->fpu_valid = 0;
     p->cr3   = 0;
     if (cr3 && !cr3_in_use_by_other(p, cr3))
         release_address_space(cr3);
