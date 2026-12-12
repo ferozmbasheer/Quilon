@@ -91,6 +91,7 @@ typedef struct process {
      * "never saved": the process starts from a freshly initialised FPU.
      * ROADMAP3 17.0.3: ported programs (Lua, TinyCC) use floating point.
      */
+    uint32_t     user_esp;         /* initial ring-3 ESP (argc/argv below the top) */
     uint8_t      fpu_state[108];
     uint8_t      fpu_valid;
 

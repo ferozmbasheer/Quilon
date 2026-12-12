@@ -1609,6 +1609,11 @@ they should land before ported programs start relying on them:
   or add ext2 write support (block/inode bitmaps, allocation, directory entry
   insert) — the latter is a sizeable sub-project of its own.
 
+- **exec arguments** — ✓ *done (2026-12).* `SYS_EXEC`'s path string is split on
+  spaces; the kernel builds `argc`, `argv[]`, `NULL` and the strings on the new
+  process's stack (`elf_load_into_args`, `process_t.user_esp`), and `crt0` calls
+  `main(argc, argv, envp=NULL)`. No quoting, max 16 args.
+
 #### 17.0.3 User libc: grow it or port one
 
 > **Progress (2026-12): hand-growing chosen.** Slice 1 done: `realloc`/`calloc`,
@@ -1660,8 +1665,7 @@ and should get host unit tests in `tests/`.
 > desktop terminal and the text console, with 64-bit integers, doubles, `io`,
 > `os`, `string`, `table`, `math`, `utf8`, coroutines and the GC. `make luatest`
 > runs `user/lua/test.lua` (on both disks) inside the VM. Quilon-specific
-> notes: `exec` cannot pass arguments yet, so `main()` fakes `argv` -- start
-> scripts with `dofile("x.lua")`; stdin gets a small line discipline in libc
+> notes: `exec` now passes arguments (`exec lua.elf test.lua`; see 17.2); stdin gets a small line discipline in libc
 > (`file.c`); the FAT16 image grew from 1 MB to 4 MB to fit `lua.elf` (~280 KB);
 > `os.execute`/`io.popen`/`os.tmpname` are unsupported stubs.
 

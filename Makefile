@@ -74,7 +74,7 @@ ktest: check-toolchain
 
 # Lua port (ROADMAP3 17.1): runs lua.elf in the OS and executes lua/test.lua.
 luatest: check-toolchain
-	@SMOKE_KEYS='exec lua.elf\n{until:PUC-Rio}{wait:1}dofile("test.lua")\n' \
+	@SMOKE_KEYS='exec lua.elf test.lua\n' \
 	    SMOKE_SENTINEL='LUA TEST: ALL PASS' SMOKE_TIMEOUT=$${SMOKE_TIMEOUT:-120} ./tools/smoke_test.sh
 
 # Per-process fd table demo (ROADMAP3 17.0.2): runs user/fddemo in the OS and
@@ -175,7 +175,7 @@ EVENT_KEYS = startx\n{until:[wm] screen}{wait:2}$(OPEN_TERM){wait:3}$(OPEN_CLOCK
 eventtest: check-toolchain
 	@SMOKE_KEYS='$(EVENT_KEYS)' SMOKE_SENTINEL="[wm] closed 'Clock'" \
 	    FAIL_PATTERN="PANIC|Kernel panic|Exception|Triple fault|General Protection|closed 'Terminal'" \
-	    SMOKE_ALSO='scroll wheel enabled' \
+	    SMOKE_ALSO='PS/2 with wheel' \
 	    SMOKE_TIMEOUT=$${SMOKE_TIMEOUT:-90} ./tools/smoke_test.sh
 
 # Power off (shell `poweroff`, desktop Power button): QEMU must exit on its own.

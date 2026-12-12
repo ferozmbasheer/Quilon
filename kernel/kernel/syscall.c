@@ -636,7 +636,29 @@ void syscall_handler(syscall_regs_t *regs)
         vma_t child_vmas[PROC_VMA_MAX];
         vma_init(child_vmas, PROC_VMA_MAX);
 
-        uint32_t _entry = elf_load_into(path, child_pd, child_vmas);
+        /* The path may carry arguments ("prog a b"): split it into argv. */
+        char  cmdline[160];
+        char *argv_[ELF_MAX_ARGS + 1];
+        int   argc_ = 0;
+        {
+            size_t n = 0;
+            while (n < sizeof cmdline - 1 && path[n]) { cmdline[n] = path[n]; n++; }
+            cmdline[n] = '\0';
+            char *q = cmdline;
+            while (*q && argc_ < ELF_MAX_ARGS) {
+                while (*q == ' ') q++;
+                if (!*q) break;
+                argv_[argc_++] = q;
+                while (*q && *q != ' ') q++;
+                if (*q) *q++ = '\0';
+            }
+            if (argc_ == 0) { paging_destroy_address_space(child_pd); ret = (uint32_t)-1; break; }
+            argv_[argc_] = NULL;
+        }
+        path = argv_[0];
+        uint32_t _sp = USER_INITIAL_ESP;
+        uint32_t _entry = elf_load_into_args(path, child_pd, child_vmas,
+                                             argc_, argv_, &_sp);
         if (!_entry) {
             /* elf_load_into may have mapped some segments before failing. */
             paging_destroy_address_space(child_pd);
@@ -652,6 +674,8 @@ void syscall_handler(syscall_regs_t *regs)
             ret = (uint32_t)-1;
             break;
         }
+
+        _child->user_esp = _sp;
 
         /* 4. Copy the VMAs populated by elf_load_into into the PCB. */
         for (int _v = 0; _v < PROC_VMA_MAX; _v++)

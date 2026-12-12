@@ -775,8 +775,21 @@ static void test_fpu(void)
            mine == 5.0 + h && theirs == 1000.0 + h);
 }
 
-int main(void)
+/* exec() argument passing (17.2): ktest re-executes itself as its own child. */
+static void test_exec_args(void)
 {
+    int pid = exec("ktest.elf --argv-child one two  three");
+    int code = -1;
+    if (pid > 0) wait(pid, &code);
+    report("exec passes argc/argv to the child", pid > 0 && code == 42);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc >= 2 && strcmp(argv[1], "--argv-child") == 0)
+        exit(argc == 5 && strcmp(argv[0], "ktest.elf") == 0 && strcmp(argv[2], "one") == 0 &&
+             strcmp(argv[3], "two") == 0 && strcmp(argv[4], "three") == 0 &&
+             argv[5] == NULL ? 42 : 1);
     printf("ktest: kernel regression tests\r\n");
     test_read_into_untouched_heap();
     test_kernel_write_respects_cow();
@@ -798,6 +811,7 @@ int main(void)
     test_setjmp();
     test_file_stdio();
     test_fpu();
+    test_exec_args();
 
     if (failures == 0) printf("KTEST: ALL PASS\r\n");
     else               printf("KTEST: %d FAILED\r\n", failures);

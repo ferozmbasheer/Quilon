@@ -33,6 +33,9 @@
  */
 #define USER_STACK_SIZE  4096u          /* demo-task BSS stack, one page    */
 #define USER_STACK_TOP   0xC0000000u    /* per-process ELF stack top (excl) */
+/* Initial ESP for a process started without arguments: 16 zeroed bytes below
+ * the top, so crt0 reads argc = 0, argv[0] = NULL (ROADMAP3 17.2). */
+#define USER_INITIAL_ESP (USER_STACK_TOP - 16)
 
 /* -- exec_setjmp / exec_longjmp ---------------------------------------------
  *

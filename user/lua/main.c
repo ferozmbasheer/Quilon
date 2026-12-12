@@ -668,12 +668,7 @@ static int pmain (lua_State *L) {
 }
 
 
-/* QUILON: exec() does not pass arguments yet, so crt0 hands main() garbage
- * argc/argv.  Run as plain "lua" (the REPL; use dofile("x.lua") for scripts). */
-int main (void) {
-  static char *quilon_argv[] = { "lua", NULL };
-  int argc = 1;
-  char **argv = quilon_argv;
+int main (int argc, char **argv) {
   int status, result;
   lua_State *L = luaL_newstate();  /* create state */
   if (L == NULL) {

@@ -190,4 +190,11 @@ uint32_t elf_load(const char *path);
  */
 uint32_t elf_load_into(const char *path, uint32_t *target_pd, vma_t *vmas);
 
+/* elf_load_into_args -- as elf_load_into, and when sp_out is non-NULL also
+ * builds the initial stack: argc, argv[] and the strings (ROADMAP3 17.2).
+ * *sp_out receives the user ESP to start at (USER_INITIAL_ESP if argc == 0). */
+#define ELF_MAX_ARGS 16
+uint32_t elf_load_into_args(const char *path, uint32_t *target_pd, vma_t *vmas,
+                            int argc, char **argv, uint32_t *sp_out);
+
 #endif /* _KERNEL_ELF_H */

@@ -285,6 +285,41 @@ uint32_t elf_load(const char *path)
 
 uint32_t elf_load_into(const char *path, uint32_t *target_pd, vma_t *vmas)
 {
+    return elf_load_into_args(path, target_pd, vmas, 0, NULL, NULL);
+}
+
+/* Write argc/argv onto the top of the new process's stack page (ROADMAP3
+ * 17.2).  Layout at the returned esp:  argc, argv[0..argc-1], NULL, then the
+ * strings above it.  Returns the initial user esp, or 0 if it does not fit. */
+static uint32_t stack_push_args(uint32_t stack_phys, int argc, char **argv)
+{
+    uint32_t base = USER_STACK_TOP - PAGE_SIZE;
+    uint32_t top  = USER_STACK_TOP;
+    uint32_t uptr[ELF_MAX_ARGS];
+    if (argc > ELF_MAX_ARGS) return 0;
+
+    uint8_t *pg = (uint8_t *)kmap(stack_phys);
+    if (!pg) return 0;
+    for (int i = argc - 1; i >= 0; i--) {
+        uint32_t len = (uint32_t)strlen(argv[i]) + 1;
+        if (top - base < len + 256) { kunmap(pg); return 0; }
+        top -= len;
+        memcpy(pg + (top - base), argv[i], len);
+        uptr[i] = top;
+    }
+    top &= ~3u;
+    top -= 4;  *(uint32_t *)(pg + (top - base)) = 0;                 /* argv[argc] */
+    for (int i = argc - 1; i >= 0; i--) {
+        top -= 4; *(uint32_t *)(pg + (top - base)) = uptr[i];
+    }
+    top -= 4;  *(uint32_t *)(pg + (top - base)) = (uint32_t)argc;
+    kunmap(pg);
+    return top;
+}
+
+uint32_t elf_load_into_args(const char *path, uint32_t *target_pd, vma_t *vmas,
+                            int argc, char **argv, uint32_t *sp_out)
+{
     /* -- Step 1: open the file --------------------------------------------- */
     int fd = vfs_open(path);
     if (fd < 0) {
@@ -467,6 +502,15 @@ uint32_t elf_load_into(const char *path, uint32_t *target_pd, vma_t *vmas)
 
     uint32_t entry = ehdr->e_entry;
     kfree(buf);
+    if (sp_out) {
+        uint32_t sp = argc > 0 ? stack_push_args((uint32_t)(uintptr_t)stack_phys, argc, argv)
+                               : USER_INITIAL_ESP;
+        if (!sp) {
+            printf("[elf] arguments for '%s' do not fit\r\n", path);
+            return 0;
+        }
+        *sp_out = sp;
+    }
     printf("[elf] '%s' ready in pd=0x%x - entry=0x%x  stack=0x%x\r\n",
            path, (unsigned)(uintptr_t)target_pd,
            (unsigned)entry, (unsigned)USER_STACK_TOP);

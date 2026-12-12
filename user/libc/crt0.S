@@ -20,7 +20,14 @@
 .global _start
 
 _start:
+    /* Entry stack (built by the kernel's exec): argc, argv[0..argc-1], NULL. */
+    movl  (%esp), %eax          /* argc */
+    leal  4(%esp), %edx         /* argv */
+    pushl $0                    /* envp (none) */
+    pushl %edx
+    pushl %eax
     call  main          /* call C main(); return value in %eax */
+    addl  $12, %esp
     pushl %eax          /* push return value as exit() argument */
     call  exit          /* exit(main_retval) -- never returns   */
 

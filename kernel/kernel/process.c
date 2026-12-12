@@ -34,6 +34,10 @@ extern void process_first_run(void);
 
 /* -- Global state ----------------------------------------------------------- */
 
+#ifndef USER_INITIAL_ESP   /* host build does not include usermode.h */
+#define USER_INITIAL_ESP 0xBFFFFFF0u
+#endif
+
 process_t  process_table[PROCESS_MAX];
 process_t *current_process = NULL;
 
@@ -94,6 +98,7 @@ process_t *process_create(const char *name, uint32_t entry, uint32_t cr3)
         p->cwd[0] = '/'; p->cwd[1] = '\0';
         p->last_errno      = 0;
         p->fpu_valid       = 0;   /* new process starts with a fresh FPU */
+        p->user_esp        = USER_INITIAL_ESP;
         p->pending_signals = 0;
         p->fg_child        = -1;
         p->wake_tick       = 0;
@@ -528,7 +533,8 @@ void __attribute__((noreturn)) process_launch(void)
      * elf_load_into() mapped a private 4-KiB page at USER_STACK_TOP-PAGE_SIZE
      * in the process's page directory, so this virtual address is valid.   */
     usermode_enter_esp((void (*)(void))(uintptr_t)current_process->entry,
-                       USER_STACK_TOP);
+                       current_process->user_esp ? current_process->user_esp
+                                                 : USER_INITIAL_ESP);
 
     __builtin_unreachable();
 }
