@@ -1697,6 +1697,13 @@ not support. Each stub either returns an error code or is a no-op.
 
 ### 17.2 Porting a Text Editor
 
+> **Status (2026-12): ✓ `ed` done.** `user/ed/main.c` is a from-scratch POSIX-style
+> line editor (a i c d p n l = j m t s w W q Q e E f r h H; addresses `N . $ +N
+> -N /re/ ?re? , ; %`; a small Kernighan/Pike regex with `.` `*` `^` `$` `[..]`
+> and `&` in replacements). It is plain stdio C, so `make test` also builds and
+> drives it on the host (`tests/ed_test.sh`), and `make edtest` edits and saves
+> a file inside the VM. A full-screen `vi`-style editor is still open.
+
 **Why it matters:** A text editor running inside Quilon closes the loop: you can
 write and edit files without leaving the OS. It also provides a real-world test
 of the ANSI terminal emulator (section 11.1).

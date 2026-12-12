@@ -19,6 +19,7 @@ make kbdtest  # headless keyboard test: shift, arrows, Ctrl-C (text + desktop)
 make termtest # headless: `exit` in a terminal window closes it (nested shell doesn't)
 make eventtest # headless 18.2 events: fast click, Alt-Tab, Alt-F4, wheel present
 make powertest # headless: shell `poweroff` and the desktop Power button stop QEMU
+make edtest   # headless 17.2: ed.elf edits + saves a file, then the shell cats it
 make luatest  # headless 17.1: lua.elf runs user/lua/test.lua inside the OS
 make appstest # headless 18.5: Files opens a .txt in Textview and runs an .elf
               #   in a Terminal (which closes on a key after the program exits)
