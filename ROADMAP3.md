@@ -1599,7 +1599,11 @@ they should land before ported programs start relying on them:
   child, `dup2` is general (any fd 0–31), and exit closes everything.
   `stdin_fd`/`stdout_fd`/`owns_std_fds` are gone. Still global: the 32-slot
   open-file table itself.
-- **Per-process cwd** — `vfs_cwd` is one global.
+- **Per-process cwd** — ✓ *done (2026-12).* `process_t.cwd` holds each
+  process's normalised working directory; the VFS reaches it through
+  `vfs_set_cwd_provider()` (host tests keep the single global). fork, clone and
+  exec/exec_redir children inherit the parent's cwd, so `cd` in one Terminal
+  no longer moves the others.
 - **A writable root.** ext2 is read-only, so on an ext2 boot an editor cannot
   save and TinyCC cannot write output. Either do 17.2/17.3 on the FAT16 image
   or add ext2 write support (block/inode bitmaps, allocation, directory entry

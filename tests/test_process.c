@@ -505,6 +505,19 @@ static void test_exit_closes_all_fds(void)
     ASSERT_EQ(child->fdmap[0], -1, "table cleared");
 }
 
+static void test_cwd_inherit(void)
+{
+    lifecycle_reset();
+    process_t *a = process_create("a", 0, 0x10000);
+    process_t *b = process_create("b", 0, 0x20000);
+    ASSERT_STR_EQ(a->cwd, "/", "a new process starts in /");
+    a->cwd[0] = '/'; a->cwd[1] = 'x'; a->cwd[2] = '\0';
+    process_cwd_inherit(b, a);
+    ASSERT_STR_EQ(b->cwd, "/x", "a child inherits the parent's cwd");
+    b->cwd[1] = 'y';
+    ASSERT_STR_EQ(a->cwd, "/x", "the copies are independent");
+}
+
 static void test_fd_table(void)
 {
     lifecycle_reset();
@@ -751,7 +764,9 @@ int main(void)
     RUN_SUITE(test_reap_keeps_space_shared_by_threads);
     RUN_SUITE(test_exit_closes_all_fds);
     RUN_SUITE(test_fd_table);
+    RUN_SUITE(test_cwd_inherit);
     RUN_SUITE(test_fd_table);
+    RUN_SUITE(test_cwd_inherit);
     RUN_SUITE(test_exit_wakes_blocked_parent);
     RUN_SUITE(test_exit_orphans_and_reaps_children);
     RUN_SUITE(test_orphan_sweep_spares_waitable_zombies);

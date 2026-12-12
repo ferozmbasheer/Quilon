@@ -87,7 +87,21 @@ static void *mounted_ctx = (void *)0;
 
 /* -- Working directory (section 12.1) ---------------------------------------- */
 
-static char vfs_cwd[VFS_PATH_MAX] = "/";
+static char vfs_cwd_global[VFS_PATH_MAX] = "/";
+
+/* Per-process working directory (ROADMAP3 17.0.2): the kernel registers a
+ * provider returning the running process's cwd buffer.  With no provider (host
+ * tests, early boot) or a NULL result, the one global directory is used. */
+static char *(*vfs_cwd_provider)(void);
+
+void vfs_set_cwd_provider(char *(*fn)(void)) { vfs_cwd_provider = fn; }
+
+static char *vfs_cwd_buf(void)
+{
+    char *c = vfs_cwd_provider ? vfs_cwd_provider() : (char *)0;
+    return c ? c : vfs_cwd_global;
+}
+#define vfs_cwd (vfs_cwd_buf())
 
 /* -- Path resolution ------------------------------------------------------
  *

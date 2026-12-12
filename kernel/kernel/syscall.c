@@ -678,6 +678,7 @@ void syscall_handler(syscall_regs_t *regs)
              * the vfs refcount keeps a pipe the ancestor still uses open. */
             process_fd_inherit(_child, current_process, 3);
         }
+        if (current_process) process_cwd_inherit(_child, current_process);
 
         ret = _child->pid;
 #else
@@ -741,6 +742,7 @@ void syscall_handler(syscall_regs_t *regs)
         fork_child->parent_pid = current_process->pid;
         fork_child->heap_end   = current_process->heap_end;
         process_fd_inherit(fork_child, current_process, PROC_MAX_FDS);
+        process_cwd_inherit(fork_child, current_process);
 
         /* 3.5. Copy VMAs: child inherits parent's address-space layout.
          * VMA flags retain VMA_W even though PTEs are now read-only --
@@ -1343,7 +1345,7 @@ void syscall_handler(syscall_regs_t *regs)
      *   6. Mark PROC_READY.
      *
      * Without CLONE_VM, a fresh page directory is allocated (clone-as-process).
-     * CLONE_FS is a no-op (cwd is global); the child gets a copy of the fd table.
+     * the child gets a copy of the fd table and the cwd (CLONE_FS sharing is not modelled).
      * ------------------------------------------------------------------------ */
     case SYS_CLONE: {
 #ifdef __is_kernel
@@ -1393,6 +1395,7 @@ void syscall_handler(syscall_regs_t *regs)
         thread->parent_pid = current_process->pid;
         /* Snapshot of the fd table (CLONE_FILES sharing is by reference). */
         process_fd_inherit(thread, current_process, PROC_MAX_FDS);
+        process_cwd_inherit(thread, current_process);
 
         if (clone_flags & CLONE_VM) {
             /* Record thread-group membership: all threads share the leader PID. */

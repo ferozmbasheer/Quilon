@@ -120,6 +120,7 @@ typedef struct process {
      */
     uint32_t     heap_end;          /* current program break; 0 = uninitialised */
 
+    char         cwd[128];            /* working directory (normalised, VFS_PATH_MAX) */
     int          fdmap[PROC_MAX_FDS]; /* per-process fd table: user fd -> global
                                        * open-file fd (vfs), -1 = closed.  For
                                        * fds 0..2, -1 means the console.      */
@@ -385,6 +386,7 @@ int  process_fd_install(process_t *p, int gfd);         /* lowest free >= 3, or 
                                                          * takes over the caller's reference */
 void process_fd_inherit(process_t *child, const process_t *parent, int maxfd);
                                                         /* copy fds [0,maxfd) + a ref each  */
+void process_cwd_inherit(process_t *child, const process_t *parent);
 void process_fd_close_all(process_t *p);                /* drop every reference */
 
 #endif /* _KERNEL_PROCESS_H */

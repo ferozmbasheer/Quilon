@@ -105,12 +105,13 @@ OPEN_CLOCK = $(OPEN_MENU){mouse:60,737}{click}
 OPEN_FILES = $(OPEN_MENU){mouse:60,759}{click}
 
 # Files + widget kit (ROADMAP3 18.5), on the FAT16 disk: open Files (content
-# at (40,80); a 26-px toolbar, then 16-px rows: README.TXT is row 9 -> y 258,
-# HELLO.ELF row 4 -> y 178, after COUNTER.ELF and the demo DESKTOP.BMP).
+# at (40,80); a 26-px toolbar, then 16-px rows: README.TXT is row 10 -> y 274,
+# HELLO.ELF row 5 -> y 194, after COUNTER.ELF, the demo DESKTOP.BMP and
+# FDDEMO.ELF -- adding a file to the disk root shifts these).
 # Double-click README.TXT -> a Textview; click the Files title bar to bring it
 # forward; double-click HELLO.ELF -> it runs in a
 # Terminal window that stays open after the program exits, until a key.
-APPS_KEYS = startx\n{until:[wm] screen}{wait:2}$(OPEN_FILES){wait:3}{mouse:-3000,-3000}{mouse:100,258}{dblclick}{wait:3}{mouse:-3000,-3000}{mouse:100,70}{click}{wait:1}{mouse:-3000,-3000}{mouse:100,178}{dblclick}{wait:4}q{wait:2}
+APPS_KEYS = startx\n{until:[wm] screen}{wait:2}$(OPEN_FILES){wait:3}{mouse:-3000,-3000}{mouse:100,274}{dblclick}{wait:3}{mouse:-3000,-3000}{mouse:100,70}{click}{wait:1}{mouse:-3000,-3000}{mouse:100,194}{dblclick}{wait:4}q{wait:2}
 appstest: check-toolchain
 	@SMOKE_KEYS='$(APPS_KEYS)' SMOKE_SENTINEL="[wm] closed 'HELLO.ELF'" \
 	    SMOKE_ALSO="[wm] opened '/README.TXT' in textview" \

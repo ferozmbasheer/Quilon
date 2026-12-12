@@ -39,8 +39,15 @@ process_t *current_process = NULL;
 
 /* -- Initialisation --------------------------------------------------------- */
 
+#ifdef __is_kernel
+static char *proc_cwd_provider(void);
+#endif
+
 void process_init(void)
 {
+#ifdef __is_kernel
+    vfs_set_cwd_provider(proc_cwd_provider);
+#endif
     for (int i = 0; i < PROCESS_MAX; i++) {
         process_table[i].state           = PROC_UNUSED;
         process_table[i].pid             = (uint32_t)i;
@@ -52,6 +59,7 @@ void process_init(void)
         process_table[i].exit_code       = 0;
         process_table[i].heap_end        = 0;
         for (int f = 0; f < PROC_MAX_FDS; f++) process_table[i].fdmap[f] = -1;
+        process_table[i].cwd[0] = '/'; process_table[i].cwd[1] = '\0';
         process_table[i].pending_signals = 0;
         process_table[i].name[0]         = '\0';
         for (int s = 0; s < NSIG; s++)
@@ -83,6 +91,7 @@ process_t *process_create(const char *name, uint32_t entry, uint32_t cr3)
         p->exit_code       = 0;
         p->heap_end        = 0;
         for (int f = 0; f < PROC_MAX_FDS; f++) p->fdmap[f] = -1;
+        p->cwd[0] = '/'; p->cwd[1] = '\0';
         p->last_errno      = 0;
         p->pending_signals = 0;
         p->fg_child        = -1;
@@ -185,6 +194,25 @@ static void close_fd(int fd)
     if (process_test_closed_count < 16)
         process_test_closed_fds[process_test_closed_count] = fd;
     process_test_closed_count++;
+}
+#endif
+
+/* A child starts in its parent's working directory. */
+void process_cwd_inherit(process_t *child, const process_t *parent)
+{
+    if (!child || !parent) return;
+    unsigned i = 0;
+    while (i < sizeof child->cwd - 1 && parent->cwd[i]) {
+        child->cwd[i] = parent->cwd[i];
+        i++;
+    }
+    child->cwd[i] = '\0';
+}
+
+#ifdef __is_kernel
+static char *proc_cwd_provider(void)
+{
+    return current_process ? current_process->cwd : (char *)0;
 }
 #endif
 

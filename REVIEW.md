@@ -224,7 +224,7 @@ locals reachable from a syscall are ~280 bytes (network buffers are static).
   table with refcounts. The real fix for E; removes the
   `stdin_fd`/`stdout_fd`/`owns_std_fds` workaround and gives ported programs
   real fd inheritance and `dup2`.
-- **Per-process working directory** — `vfs_cwd` is one global: `cd` in one
+- **Per-process working directory** *(done 2026-12, see ROADMAP3 17.0.2)* — `vfs_cwd` is one global: `cd` in one
   terminal changes the directory of every process (found while adding F).
 - **errno** — every syscall returns a bare `-1`. Return `-errno` and add an
   `errno` to user libc before Lua / TinyCC start checking it.

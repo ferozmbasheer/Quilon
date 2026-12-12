@@ -4,7 +4,8 @@
  *
  * Shows that fds are numbered per process, shared by fork() through a
  * refcounted open-file table, redirectable with the general dup2(), and
- * that a pipe only reaches EOF when every holder has closed it.
+ * that a pipe only reaches EOF when every holder has closed it, and that the
+ * working directory is per process as well.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +40,7 @@ int main(void)
     step("2. a child inherits fds but cannot use ones it was not given");
     int pid = fork();
     if (pid == 0) {
+        printf(" Child process!");
         int ok = read(again, &c, 1) == 1;      /* inherited          */
         int bad = read(25, &c, 1) < 0;         /* never opened       */
         close(again);                          /* drops child's copy */
@@ -94,6 +96,24 @@ int main(void)
     check("data arrives", read(p[0], &c, 1) == 1 && c == 'z');
     check("EOF after the last write end closes", read(p[0], &c, 1) == 0);
     close(p[0]);
+
+    step("6. the working directory is per process too");
+    mkdir("fdemo");                        /* may already exist */
+    pid = fork();
+    if (pid == 0) {
+        char cwd[64];
+        chdir("fdemo");
+        getcwd(cwd, sizeof cwd);
+        printf("  child cd'd to %s\r\n", cwd);
+        exit(strcmp(cwd, "/fdemo") == 0 ? 0 : 1);
+    }
+    wait(pid, &code);
+    char here[64];
+    getcwd(here, sizeof here);
+    printf("  parent is still in %s\r\n", here);
+    check("child's chdir() worked and the parent's cwd is unchanged",
+          code == 0 && strcmp(here, "/") == 0);
+    fremove("fdemo");                          /* leave the disk as we found it */
 
     printf("\r\nfddemo: %s\r\n", failures ? "FAILURES" : "ALL OK");
     return failures ? 1 : 0;

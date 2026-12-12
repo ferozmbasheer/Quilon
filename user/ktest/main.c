@@ -609,6 +609,37 @@ static void test_errno(void)
     report("read(bad fd) fails with EBADF", r < 0 && errno == EBADF);
 }
 
+/* 17.0.2: per-process working directory. */
+static void test_cwd(void)
+{
+    mkdir("cwdtest");                       /* may already exist */
+    int pid = fork();
+    if (pid == 0) {
+        char b[64];
+        int ok = chdir("cwdtest") == 0 && getcwd(b, sizeof b) &&
+                 strcmp(b, "/cwdtest") == 0;
+        exit(ok ? 0 : 1);
+    }
+    int code = -1;
+    wait(pid, &code);
+    char b[64];
+    getcwd(b, sizeof b);
+    report("a child's chdir() works", code == 0);
+    report("...and does not change the parent's cwd", strcmp(b, "/") == 0);
+
+    chdir("cwdtest");
+    pid = fork();
+    if (pid == 0) {
+        char c[64];
+        getcwd(c, sizeof c);
+        exit(strcmp(c, "/cwdtest") == 0 ? 0 : 1);
+    }
+    wait(pid, &code);
+    report("a forked child inherits the parent's cwd", code == 0);
+    chdir("/");
+    fremove("cwdtest");                     /* leave the disk as we found it */
+}
+
 /* 17.0.2: per-process fd tables. */
 static void test_fd_tables(void)
 {
@@ -668,6 +699,7 @@ int main(void)
     test_gettime();
     test_errno();
     test_fd_tables();
+    test_cwd();
 
     if (failures == 0) printf("KTEST: ALL PASS\r\n");
     else               printf("KTEST: %d FAILED\r\n", failures);

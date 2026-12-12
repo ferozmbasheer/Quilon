@@ -319,6 +319,13 @@ int  vfs_chdir(const char *path);
 int  vfs_getcwd(char *buf, uint32_t len);
 
 /*
+ * vfs_set_cwd_provider -- make the working directory per-caller.  `fn` returns
+ * a VFS_PATH_MAX-byte buffer holding the current process's normalised cwd (or
+ * NULL to fall back to the global one).  Registered by process_init().
+ */
+void vfs_set_cwd_provider(char *(*fn)(void));
+
+/*
  * vfs_fsinfo -- report the mounted filesystem's type and geometry.
  *
  * Returns 0 on success, -1 if nothing is mounted or the driver has no

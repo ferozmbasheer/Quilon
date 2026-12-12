@@ -795,6 +795,35 @@ static void test_chdir_to_directory(void)
     vfs_chdir("/");   /* reset for other tests */
 }
 
+/* 17.0.2: with a provider registered, each "process" has its own cwd. */
+static char proc_a_cwd[VFS_PATH_MAX] = "/";
+static char proc_b_cwd[VFS_PATH_MAX] = "/";
+static char *which_cwd;
+static char *test_cwd_provider(void) { return which_cwd; }
+
+static void test_per_process_cwd(void)
+{
+    vfs_mount(&mock_full_ops, (void *)0);
+    vfs_chdir("/");
+    vfs_set_cwd_provider(test_cwd_provider);
+
+    which_cwd = proc_a_cwd;
+    ASSERT_EQ(vfs_chdir("TESTDIR"), 0, "process A changes directory");
+    which_cwd = proc_b_cwd;
+    char buf[64];
+    vfs_getcwd(buf, sizeof buf);
+    ASSERT_STR_EQ(buf, "/", "process B is unaffected");
+    which_cwd = proc_a_cwd;
+    vfs_getcwd(buf, sizeof buf);
+    ASSERT_STR_EQ(buf, "/TESTDIR", "process A keeps its directory");
+
+    which_cwd = (char *)0;               /* NULL falls back to the global cwd */
+    vfs_getcwd(buf, sizeof buf);
+    ASSERT_STR_EQ(buf, "/", "NULL provider result uses the global cwd");
+
+    vfs_set_cwd_provider((char *(*)(void))0);
+}
+
 /*
  * vfs_fsinfo (section 16.2) -- the op is optional, so a driver that does not
  * implement it must make vfs_fsinfo fail rather than return junk.
@@ -1103,6 +1132,7 @@ int main(void)
     RUN_SUITE(test_getcwd_initial);
     RUN_SUITE(test_chdir_root_always_succeeds);
     RUN_SUITE(test_chdir_to_directory);
+    RUN_SUITE(test_per_process_cwd);
     RUN_SUITE(test_path_normalisation);
     RUN_SUITE(test_fsinfo_unsupported);
     RUN_SUITE(test_chdir_to_file_fails);
