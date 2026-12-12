@@ -223,7 +223,7 @@ $(BINDIR)/test_signal: test_signal.c framework.h \
 # to the user libc headers rather than the system ones.
 USER_LIBC_STRING = ../user/libc/string.c
 USER_LIBC_STDIO  = ../user/libc/stdio.c
-USER_LIBC_STDLIB = ../user/libc/stdlib.c
+USER_LIBC_STDLIB = ../user/libc/stdlib.c ../user/libc/ctype.c ../user/libc/time.c
 
 $(BINDIR)/test_libc: test_libc.c framework.h \
                      $(USER_LIBC_STRING) $(USER_LIBC_STDIO) $(USER_LIBC_STDLIB)

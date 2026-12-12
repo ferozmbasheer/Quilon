@@ -43,6 +43,8 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <ctype.h>
+#include <time.h>
 
 /* -- Mocks -------------------------------------------------------��----------
  *
@@ -86,6 +88,10 @@ long write(int fd, const void *buf, unsigned long len)
     );
     return ret;
 }
+
+unsigned int gettime(void)  { return 1700000000u; }   /* 2023-11-14 22:13:20 UTC */
+unsigned int getticks(void) { return 250; }
+unsigned int gethz(void)    { return 100; }
 
 int errno;   /* user libc errno (errno.c is not linked on the host) */
 
@@ -480,6 +486,52 @@ static void test_string_extra(void)
     ASSERT_EQ(strcmp(strerror(2), "No such file or directory"), 0, "strerror ENOENT");
 }
 
+
+static void test_ctype(void)
+{
+    ASSERT(isalpha('a') && isalpha('Z') && !isalpha('1'), "isalpha");
+    ASSERT(isdigit('0') && !isdigit('a'), "isdigit");
+    ASSERT(isalnum('x') && isalnum('7') && !isalnum('-'), "isalnum");
+    ASSERT(isspace(' ') && isspace('\n') && isspace('\t') && !isspace('a'), "isspace");
+    ASSERT(isxdigit('f') && isxdigit('A') && !isxdigit('g'), "isxdigit");
+    ASSERT(ispunct('!') && !ispunct('a') && !ispunct(' '), "ispunct");
+    ASSERT(isprint(' ') && !isprint('\n') && isgraph('a') && !isgraph(' '), "isprint/isgraph");
+    ASSERT(iscntrl('\n') && iscntrl(127) && !iscntrl('a'), "iscntrl");
+    ASSERT_EQ(toupper('q'), 'Q', "toupper");
+    ASSERT_EQ(tolower('Q'), 'q', "tolower");
+    ASSERT_EQ(toupper('1'), '1', "toupper non-letter");
+}
+
+static void test_time(void)
+{
+    time_t t = time(NULL);
+    ASSERT(t == 1700000000L, "time() reads SYS_GETTIME");
+    struct tm *tm = gmtime(&t);
+    ASSERT(tm->tm_year == 123 && tm->tm_mon == 10 && tm->tm_mday == 14, "gmtime date");
+    ASSERT(tm->tm_hour == 22 && tm->tm_min == 13 && tm->tm_sec == 20, "gmtime time");
+    ASSERT_EQ(tm->tm_wday, 2, "gmtime weekday (Tuesday)");
+    ASSERT_EQ(tm->tm_yday, 317, "gmtime yday");
+    ASSERT(mktime(tm) == t, "mktime inverts gmtime");
+    time_t leapday = 951782400L;   /* 2000-02-29 00:00:00 UTC */
+    tm = gmtime(&leapday);
+    ASSERT(tm->tm_mon == 1 && tm->tm_mday == 29 && tm->tm_year == 100, "gmtime leap day");
+    ASSERT(clock() == 2500, "clock() in ms from ticks/hz");
+}
+
+static int atexit_order;
+static void ae_a(void) { atexit_order = atexit_order * 10 + 1; }
+static void ae_b(void) { atexit_order = atexit_order * 10 + 2; }
+
+static void test_atexit(void)
+{
+    extern void __run_atexit(void);
+    ASSERT_EQ(atexit(ae_a), 0, "atexit register a");
+    ASSERT_EQ(atexit(ae_b), 0, "atexit register b");
+    __run_atexit();
+    ASSERT_EQ(atexit_order, 21, "atexit handlers run LIFO");
+    ASSERT(getenv("HOME") == NULL, "getenv: no environment");
+}
+
 int main(void)
 {
     /* String */
@@ -505,6 +557,10 @@ int main(void)
     RUN_SUITE(test_qsort_bsearch);
     RUN_SUITE(test_snprintf);
     RUN_SUITE(test_string_extra);
+
+    RUN_SUITE(test_ctype);
+    RUN_SUITE(test_time);
+    RUN_SUITE(test_atexit);
 
     /* stdio */
     RUN_SUITE(test_printf_decimal);

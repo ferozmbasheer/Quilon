@@ -341,3 +341,38 @@ int inet_aton(const char *s, unsigned int *out_ip)
     if (out_ip) *out_ip = ip;
     return 1;
 }
+
+/* -- Process-level helpers ---------------------------------------------- */
+
+#define ATEXIT_MAX 32
+static void (*atexit_fns[ATEXIT_MAX])(void);
+static int atexit_n;
+
+int atexit(void (*fn)(void))
+{
+    if (atexit_n >= ATEXIT_MAX) return -1;
+    atexit_fns[atexit_n++] = fn;
+    return 0;
+}
+
+/* Run atexit handlers (LIFO) then terminate.  Real exit() is in syscall.S;
+ * programs that want handlers call this via the stdlib.h macro below. */
+void __run_atexit(void)
+{
+    while (atexit_n > 0) atexit_fns[--atexit_n]();
+}
+
+void _exit(int code) __attribute__((noreturn));
+
+void exit(int code)
+{
+    __run_atexit();
+    _exit(code);
+}
+
+void abort(void)
+{
+    for (;;) _exit(134);
+}
+
+char *getenv(const char *name) { (void)name; return (char *)0; }   /* no environment */

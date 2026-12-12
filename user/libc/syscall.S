@@ -104,9 +104,9 @@ getpid:
     SYSCHK
     ret
 
-/* -- exit(int code) -- does not return --------------------------------- */
-.global exit
-exit:
+/* -- _exit(int code) -- does not return (exit() in stdlib.c runs atexit) -- */
+.global _exit
+_exit:
     movl  $3,      %eax     /* SYS_EXIT */
     movl  4(%esp), %ebx     /* exit code */
     int   $0x80

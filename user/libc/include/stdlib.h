@@ -28,6 +28,12 @@ void   qsort(void *base, size_t n, size_t size, int (*cmp)(const void *, const v
 void  *bsearch(const void *key, const void *base, size_t n, size_t size,
                int (*cmp)(const void *, const void *));
 void   exit(int code) __attribute__((noreturn));
+void   _exit(int code) __attribute__((noreturn));
+void   abort(void) __attribute__((noreturn));
+int    atexit(void (*fn)(void));
+char  *getenv(const char *name);
+#define EXIT_SUCCESS 0
+#define EXIT_FAILURE 1
 
 #ifndef NULL
 #define NULL ((void*)0)

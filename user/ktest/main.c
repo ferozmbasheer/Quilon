@@ -27,6 +27,7 @@
 #include <sys/stat.h>
 #include <gfx.h>
 #include <signal.h>
+#include <setjmp.h>
 
 static int failures;
 static int me_pid;
@@ -680,6 +681,27 @@ static void test_fd_tables(void)
     close(p[0]);
 }
 
+/* libc setjmp/longjmp (17.0.3): non-local return, value passing, and that
+ * callee-saved registers/locals survive the jump. */
+static jmp_buf jb;
+static void jumper(int v) { longjmp(jb, v); }
+
+static void test_setjmp(void)
+{
+    volatile int local = 7;
+    int r = setjmp(jb);
+    if (r == 0) {
+        local = 9;
+        jumper(42);
+        report("longjmp does not return", 0);
+        return;
+    }
+    report("setjmp returns longjmp's value and locals survive", r == 42 && local == 9);
+    r = setjmp(jb);
+    if (r == 0) longjmp(jb, 0);
+    report("longjmp(env, 0) makes setjmp return 1", r == 1);
+}
+
 int main(void)
 {
     printf("ktest: kernel regression tests\r\n");
@@ -700,6 +722,7 @@ int main(void)
     test_errno();
     test_fd_tables();
     test_cwd();
+    test_setjmp();
 
     if (failures == 0) printf("KTEST: ALL PASS\r\n");
     else               printf("KTEST: %d FAILED\r\n", failures);

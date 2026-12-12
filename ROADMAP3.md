@@ -1615,8 +1615,10 @@ they should land before ported programs start relying on them:
 > `strtol`/`strtoul`/`atol`, `abs`, `rand`, `qsort`/`bsearch`, `<limits.h>`,
 > `strcpy/strcat/strrchr/strstr/memchr/strspn/strcspn/strdup/strerror`, and a
 > C99-style `snprintf/vsnprintf/sprintf` core (flags, width, precision, `l`/`h`,
-> `%X %o %p`). Remaining: `FILE*` stdio, `%f %g %e` + `strtod`, `setjmp/longjmp`,
-> `math.h`, `ctype.h`, `time/clock/getenv`.
+> `%X %o %p`). Slice 2 done: `ctype.h`, `setjmp/longjmp` (setjmp.S, ktest),
+> `time/clock/gmtime/mktime`, `atexit` (exit now runs handlers; asm stub is
+> `_exit`), `abort`, `getenv` (stub). Remaining: `FILE*` stdio, `%f %g %e` +
+> `strtod`, `math.h`.
 
 Lua's minimum needs, none of which exist today:
 
