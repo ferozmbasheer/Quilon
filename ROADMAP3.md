@@ -2226,6 +2226,8 @@ disk services, so this works whatever the storage hardware is.
 
 ### 19.4 Imitating a Laptop in QEMU First
 
+> **Status (2026-12-12):** `make hwsim` / `hwsim.sh` done (q35 + OVMF via `qemu-system-x86_64`, since the 64-bit OVMF.fd needs it; `HWSIM_HEADLESS=1 HWSIM_SHOT=f.ppm` screendumps). Verified: UEFI boot reaches the shell with `root: FAT16 on ramdisk`, 0 ATA drives, 800x600 GOP framebuffer. Confirmed finding: OVMF has no MP table ("assuming 1 CPU") -> 19.5 MADT is needed. `hwsimtest`, USB input and Ventoy modes not done.
+
 Every hardware session costs a reboot cycle and a phone photo of the screen, so
 reproduce the laptop's environment in QEMU first:
 

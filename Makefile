@@ -63,6 +63,10 @@ ext2disk: check-toolchain
 run: check-toolchain
 	@./qemu.sh
 
+# Boot the live ISO like a laptop: q35 + OVMF/UEFI, no IDE, no NIC, no serial (19.4).
+hwsim: check-toolchain
+	@./live_iso.sh >/dev/null && ./hwsim.sh
+
 smoke: check-toolchain
 	@./tools/smoke_test.sh
 
