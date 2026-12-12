@@ -36,6 +36,7 @@ kernel/kbd_xlate.o \
 kernel/rtc.o \
 kernel/waitq.o \
 kernel/shell.o \
+kernel/demos.o \
 kernel/scheduler.o \
 kernel/process.o \
 kernel/usermode.o \

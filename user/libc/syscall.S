@@ -608,6 +608,18 @@ fsinfo:
     popl  %ebx
     ret
 
+/* -- demo(name) -> int ------------------------------------------------------ */
+/* SYS_DEMO (63).  Runs a kernel demo by name (NULL lists them); 0 or -1.      */
+.global demo
+demo:
+    pushl %ebx
+    movl  $63,     %eax    /* SYS_DEMO */
+    movl  8(%esp), %ebx    /* name */
+    int   $0x80
+    SYSCHK
+    popl  %ebx
+    ret
+
 /* -- Signals & foreground jobs (ROADMAP3 17.0.1) --------------------------- */
 
 /* kill(pid, sig) -> 0 or -1                                    SYS_KILL (54) */

@@ -60,6 +60,7 @@
 #include <kernel/waitq.h>
 #include <kernel/power.h>
 #include <kernel/rtc.h>
+#include <kernel/demos.h>
 #include <string.h>
 #endif
 
@@ -2088,6 +2089,18 @@ void syscall_handler(syscall_regs_t *regs)
         ret = current_process ? (uint32_t)current_process->last_errno : 0;
 #else
         ret = 0;
+#endif
+        break;
+
+    /* SYS_DEMO (63) -- run a kernel demo by name (EBX = NUL-terminated name,
+     * or 0 to list them).  Output goes to the kernel console; for OS debugging. */
+    case SYS_DEMO:
+#ifdef __is_kernel
+        if (regs->ebx == 0) { demo_list(); ret = 0; break; }
+        if (!uap_str_ok(regs->ebx)) { ret = (uint32_t)-1; break; }
+        ret = (uint32_t)demo_run((const char *)(uintptr_t)regs->ebx);
+#else
+        ret = (uint32_t)-1;
 #endif
         break;
 

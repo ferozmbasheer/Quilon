@@ -239,4 +239,8 @@ typedef struct {
 /* Report the mounted filesystem.  Returns 0 on success, -1 if none. */
 int fsinfo(fsinfo_t *out);
 
+/* Run a kernel demo by name, or list them when name is NULL (SYS_DEMO).
+ * Returns 0, or -1 for an unknown demo.  Output appears on the kernel console. */
+int demo(const char *name);
+
 #endif /* _UNISTD_H */

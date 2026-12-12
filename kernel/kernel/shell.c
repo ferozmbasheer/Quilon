@@ -24,6 +24,7 @@
 #include <kernel/mouse.h>
 #include <kernel/signal.h>
 #include <kernel/power.h>
+#include <kernel/demos.h>
 
 static void shell_cmd_ls(void)
 {
@@ -1369,6 +1370,7 @@ static void shell_execute(const char *cmd) {
         printf("          wm-demo                - WM compositor demo      (section 14.2)\r\n");
         printf("          startx                 - launch graphical desktop (section 14.3)\r\n");
         printf("          wget                   - interactive HTTP/1.0 fetch (section 15.3)\r\n");
+        printf("          demo [name|all]        - kernel demos / self-checks (OS debugging)\r\n");
     } else if (strcmp(cmd, "clear") == 0) {
         printf("\033[2J\033[H");
     } else if (strcmp(cmd, "cls") == 0) {
@@ -1487,6 +1489,13 @@ static void shell_execute(const char *cmd) {
         shell_cmd_wm_demo();
     } else if (strcmp(cmd, "startx") == 0) {
         shell_cmd_exec("/wm.elf");
+    } else if (strcmp(cmd, "demo") == 0) {
+        demo_list();
+    } else if (strncmp(cmd, "demo ", 5) == 0) {
+        if (demo_run(cmd + 5) != 0) {
+            printf("demo: unknown demo '%s'\r\n", cmd + 5);
+            demo_list();
+        }
     } else if (strcmp(cmd, "wget") == 0) {
         shell_cmd_exec("/wget.elf");
     } else if (cmd[0] != '\0') {

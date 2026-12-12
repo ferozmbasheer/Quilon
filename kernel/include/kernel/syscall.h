@@ -84,6 +84,9 @@
 /* errno (ROADMAP3 17.0.2): syscalls still return -1; this fetches why */
 #define SYS_ERRNO      62 /* errno() -> errno of the caller's last failed syscall */
 
+/* Debug / OS-development aid (kernel/demos.h) */
+#define SYS_DEMO       63 /* demo(name) -> 0, or -1 for an unknown demo; NULL lists them */
+
 /* SYS_WAIT_INPUT result bits (0 = timed out or interrupted by a signal).
  * Keep in sync with user/libc/include/unistd.h. */
 #define WAIT_INPUT_KBD      0x001u          /* fd 0 has input (kbd or pipe) */

@@ -152,6 +152,7 @@ static void cmd_help(void)
     printf("  stat <file>            - show file/dir metadata   (section 12.1)\r\n");
     printf("  pwd                    - print working directory   (section 12.1)\r\n");
     printf("  fs                     - show mounted filesystem     (section 16.2)\r\n");
+    printf("  demo [name|all]        - kernel demos / self-checks (OS debugging)\r\n");
     printf("  cd <path>              - change working directory  (section 12.1)\r\n");
     printf("  mkdir <dir>            - create directory          (section 12.1)\r\n");
     printf("  rename <old> <new>     - rename file or directory  (section 12.1)\r\n");
@@ -1049,6 +1050,16 @@ static void cmd_smp(void)
 
 /* `fs` -- report which filesystem is mounted and its geometry.
  * The kernel probes ext2 before FAT16, so this says which one won. */
+/* demo [name|all] -- run a kernel demo; output goes to the kernel console. */
+static void cmd_demo(const char *arg)
+{
+    if (!arg || !*arg) { demo((const char *)0); return; }
+    if (demo(arg) != 0) {
+        printf("demo: unknown demo '%s'\r\n", arg);
+        demo((const char *)0);
+    }
+}
+
 static void cmd_fs(void)
 {
     fsinfo_t fi;
@@ -1426,6 +1437,7 @@ static void dispatch(char *line)
     else if (strcmp(cmd, "stat")   == 0) cmd_stat(arg);
     else if (strcmp(cmd, "pwd")    == 0) cmd_pwd();
     else if (strcmp(cmd, "fs")     == 0) cmd_fs();
+    else if (strcmp(cmd, "demo")   == 0) cmd_demo(arg);
     else if (strcmp(cmd, "cd")     == 0) cmd_cd(arg);
     else if (strcmp(cmd, "mkdir")  == 0) cmd_mkdir_dir(arg);
     else if (strcmp(cmd, "rename") == 0) cmd_rename_file(arg);
