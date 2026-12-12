@@ -21,7 +21,7 @@
 
 HOST ?= $(shell ./default-host.sh)
 
-.PHONY: all build headers iso disk ext2disk run smoke ktest luatest edtest wmtest kbdtest powertest termtest eventtest appstest test clean check-toolchain
+.PHONY: all build headers iso disk ext2disk run smoke ktest luatest edtest tcctest wmtest kbdtest powertest termtest eventtest appstest test clean check-toolchain
 
 all: build
 
@@ -85,6 +85,13 @@ edtest: check-toolchain
 	    SMOKE_SENTINEL='ED: hEllo' SMOKE_SENTINEL_COUNT=2 \
 	    SMOKE_TIMEOUT=$${SMOKE_TIMEOUT:-90} ./tools/smoke_test.sh
 
+# Self-hosting (ROADMAP3 17.3): inside the VM, TinyCC (via the cc driver) compiles
+# /TCCTEST.C to an ELF, which is then run.
+tcctest: check-toolchain
+	@SMOKE_KEYS='exec cc.elf tcctest.c\n{until:cc: wrote}{wait:1}exec tcctest.elf\n' \
+	    SMOKE_SENTINEL='TCC_OK: 610|366503875925|5.00' \
+	    SMOKE_TIMEOUT=$${SMOKE_TIMEOUT:-150} ./tools/smoke_test.sh
+
 # Per-process fd table demo (ROADMAP3 17.0.2): runs user/fddemo in the OS and
 # requires its closing line.  The full narration is in the QEMU log.
 fddemo: check-toolchain
@@ -118,13 +125,13 @@ OPEN_CLOCK = $(OPEN_MENU){mouse:60,737}{click}
 OPEN_FILES = $(OPEN_MENU){mouse:60,759}{click}
 
 # Files + widget kit (ROADMAP3 18.5), on the FAT16 disk: open Files (content
-# at (40,80); a 26-px toolbar, then 16-px rows: README.TXT is row 12 -> y 306,
-# HELLO.ELF row 6 -> y 210, after COUNTER.ELF, the demo DESKTOP.BMP and
+# at (40,80); a 26-px toolbar, then 16-px rows: README.TXT is row 14 -> y 338 (the TCC directory sorts first),
+# HELLO.ELF row 8 -> y 242, after COUNTER.ELF, the demo DESKTOP.BMP and
 # FDDEMO.ELF; ED.ELF and LUA.ELF sit before it -- adding a file to the disk root shifts these).
 # Double-click README.TXT -> a Textview; click the Files title bar to bring it
 # forward; double-click HELLO.ELF -> it runs in a
 # Terminal window that stays open after the program exits, until a key.
-APPS_KEYS = startx\n{until:[wm] screen}{wait:2}$(OPEN_FILES){wait:3}{mouse:-3000,-3000}{mouse:100,306}{dblclick}{wait:3}{mouse:-3000,-3000}{mouse:100,70}{click}{wait:1}{mouse:-3000,-3000}{mouse:100,210}{dblclick}{wait:4}q{wait:2}
+APPS_KEYS = startx\n{until:[wm] screen}{wait:2}$(OPEN_FILES){wait:3}{mouse:-3000,-3000}{mouse:100,338}{dblclick}{wait:3}{mouse:-3000,-3000}{mouse:100,70}{click}{wait:1}{mouse:-3000,-3000}{mouse:100,242}{dblclick}{wait:4}q{wait:2}
 appstest: check-toolchain
 	@SMOKE_KEYS='$(APPS_KEYS)' SMOKE_SENTINEL="[wm] closed 'HELLO.ELF'" \
 	    SMOKE_ALSO="[wm] opened '/README.TXT' in textview" \

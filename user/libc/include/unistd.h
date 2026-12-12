@@ -15,6 +15,7 @@
 #define _UNISTD_H
 
 #include <stddef.h>
+#include <sys/types.h>
 
 /* -- Syscall numbers (mirror kernel/include/kernel/syscall.h) ----------- */
 #define SYS_WRITE     1
@@ -115,6 +116,8 @@ int readdir(unsigned int index, dirent_t *out);
 /* -- Filesystem write operations ---------------------------------------- */
 int create(const char *path);   /* SYS_CREATE -- create empty file, 0/-1 */
 int fremove(const char *path);  /* SYS_REMOVE -- delete file, 0/-1       */
+int unlink(const char *path);
+int execvp(const char *file, char *const argv[]);   /* unsupported: -1/ENOSYS */   /* = fremove                             */
 
 /* -- Pipe (section 8.2) ---------------------------------------------------- */
 int pipe(int fds[2]);           /* SYS_PIPE -- create anonymous pipe, 0/-1 */

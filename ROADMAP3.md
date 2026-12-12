@@ -1730,6 +1730,22 @@ buffering it.
 
 ### 17.3 Self-Hosting: Compiling on Quilon
 
+> **Status (2026-12): ✓ done -- Quilon compiles C programs to Quilon ELFs inside
+> the VM.** TinyCC 0.9.27 (LGPL) is vendored in `user/tcc/` (`main.c` = `tcc.c`,
+> rest in `tccsrc/`, built as one translation unit, i386 target, static only;
+> Quilon patches: ELF base `0x400000`, no backtrace/sigaction). `exec cc.elf
+> hello.c` (the `user/cc` driver) runs `tcc.elf -static -nostdlib -o hello.elf
+> /tcc/lib/crt0.o hello.c /tcc/lib/libc.a /tcc/lib/libtcc1.a`; `make tcctest`
+> does that on `TCCTEST.C` in the VM and runs the result (long long, floats,
+> libc calls). The FAT16 image carries `/TCC/INCLUDE` (our libc headers + tcc's
+> stdarg/stddef/stdbool) and `/TCC/LIB`. What this needed: **FAT16 subdirectory
+> reads** (`fat16_resolve`; writes into subdirectories are still unsupported),
+> `exec` arguments, a flag-aware `quilon_open` (`open` is a macro to it for tcc),
+> `fdopen`, `sscanf`, `strtold`, `<fcntl.h>`/`<sys/*.h>`/`<stdint.h>`, and
+> `make_disk.py` `DEST=SRC` directory trees. Not done: `tcc -run` (needs tcc to
+> share the host libc's symbols), ext2 install (case-sensitive names), and the
+> `ELF_MAX_SIZE` (256 KB) loader limit is the next wall for bigger programs.
+
 **Why it matters:** A self-hosting OS — one that can compile its own programs
 inside itself — is the classic milestone for a hobby OS project. Even a partial
 solution (compiling C programs *to* Quilon inside QEMU) is a major achievement.

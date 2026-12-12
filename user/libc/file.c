@@ -334,3 +334,104 @@ void perror(const char *msg)
     if (msg && *msg) fprintf(stderr, "%s: ", msg);
     fprintf(stderr, "%s\n", strerror(errno));
 }
+
+/* -- flag-taking open() (see fcntl.h) -------------------------------------- */
+#include <fcntl.h>
+#include <sys/time.h>
+
+int quilon_open(const char *path, int flags, ...)
+{
+    stat_t st;
+    int exists = (stat(path, &st) == 0);
+    if ((flags & O_CREAT) && (flags & O_EXCL) && exists) { errno = EEXIST; return -1; }
+    if (!exists && !(flags & O_CREAT)) { errno = ENOENT; return -1; }
+    if (exists && S_ISDIR(st.st_type) && (flags & 3) != O_RDONLY) { errno = EISDIR; return -1; }
+    if (exists && (flags & O_TRUNC) && (flags & 3) != O_RDONLY) { fremove(path); exists = 0; }
+    if (!exists && create(path) != 0) return -1;
+    int fd = open(path);
+    if (fd >= 0 && (flags & O_APPEND)) lseek(fd, 0, SEEK_END);
+    return fd;
+}
+
+int unlink(const char *path) { return fremove(path); }
+
+int gettimeofday(struct timeval *tv, void *tz)
+{
+    (void)tz;
+    if (tv) {
+        unsigned long long ms = (unsigned long long)clock();
+        tv->tv_sec  = (long)time(NULL);
+        tv->tv_usec = (long)(ms % 1000) * 1000;
+    }
+    return 0;
+}
+
+FILE *fdopen(int fd, const char *mode)
+{
+    int slot = -1;
+    for (int i = 0; i < MAX_OPEN; i++) if (!pool_used[i]) { slot = i; break; }
+    if (slot < 0) { errno = EMFILE; return NULL; }
+    FILE *f = &pool[slot];
+    memset(f, 0, sizeof *f);
+    pool_used[slot] = 1;
+    f->fd = fd; f->ungot = -1;
+    f->can_read  = mode[0] == 'r' || strchr(mode, '+') != NULL;
+    f->can_write = mode[0] != 'r' || strchr(mode, '+') != NULL;
+    f->append    = mode[0] == 'a';
+    return f;
+}
+
+#include <sys/mman.h>
+int mprotect(void *addr, size_t len, int prot) { (void)addr; (void)len; (void)prot; return 0; }
+
+/* -- sscanf (minimal: %d %i %u %x %o %c %s %n %% and * suppression) ---------- */
+int vsscanf(const char *s, const char *fmt, va_list ap)
+{
+    int count = 0;
+    const char *start = s;
+    for (; *fmt; fmt++) {
+        if (*fmt == ' ' || *fmt == '\t' || *fmt == '\n') { while (*s == ' ' || (*s >= '\t' && *s <= '\r')) s++; continue; }
+        if (*fmt != '%') { if (*s != *fmt) return count; s++; continue; }
+        fmt++;
+        int suppress = 0, lng = 0;
+        if (*fmt == '*') { suppress = 1; fmt++; }
+        int width = 0;
+        while (*fmt >= '0' && *fmt <= '9') width = width * 10 + (*fmt++ - '0');
+        if (*fmt == 'l') { lng = 1; fmt++; } else if (*fmt == 'h') fmt++;
+        char c = *fmt;
+        if (c == '%') { if (*s != '%') return count; s++; continue; }
+        if (c == 'n') { if (!suppress) *va_arg(ap, int *) = (int)(s - start); continue; }
+        if (c != 'c') while (*s == ' ' || (*s >= '\t' && *s <= '\r')) s++;
+        if (!*s && c != 'n') return count ? count : EOF;
+        if (c == 'd' || c == 'i' || c == 'u' || c == 'x' || c == 'X' || c == 'o') {
+            char *end;
+            int base = (c == 'x' || c == 'X') ? 16 : c == 'o' ? 8 : c == 'i' ? 0 : 10;
+            long v = (c == 'u' || c == 'x' || c == 'X' || c == 'o') ? (long)strtoul(s, &end, base)
+                                                                    : strtol(s, &end, base);
+            if (end == s) return count;
+            s = end;
+            if (!suppress) { if (lng) *va_arg(ap, long *) = v; else *va_arg(ap, int *) = (int)v; count++; }
+        } else if (c == 's') {
+            char *d = suppress ? NULL : va_arg(ap, char *);
+            int n = 0;
+            while (*s && !(*s == ' ' || (*s >= '\t' && *s <= '\r')) && (!width || n < width)) { if (d) d[n] = *s; n++; s++; }
+            if (d) d[n] = '\0';
+            if (!suppress) count++;
+        } else if (c == 'c') {
+            if (!suppress) { *va_arg(ap, char *) = *s; count++; }
+            s++;
+        } else return count;
+    }
+    return count;
+}
+
+int sscanf(const char *s, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsscanf(s, fmt, ap);
+    va_end(ap);
+    return n;
+}
+
+int execvp(const char *file, char *const argv[]) { (void)file; (void)argv; errno = ENOSYS; return -1; }

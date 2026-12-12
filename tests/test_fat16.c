@@ -601,6 +601,82 @@ static void test_fsinfo(void)
     ASSERT_EQ(fi.name_max, 12u, "FAT16 reports the 8.3 name limit");
 }
 
+
+/* ===========================================================================
+ * Subdirectories (ROADMAP3 17.3): /SUB holds INNER.TXT; /SUB/DEEP holds
+ * LEAF.TXT.  Built on top of the base image using its free clusters 4..8.
+ * =========================================================================== */
+
+static void put_dirent(uint8_t *e, const char *name, const char *ext, uint8_t attr,
+                       uint16_t cl, uint32_t size)
+{
+    memset(e, 0, 32);
+    memset(e, ' ', 11);
+    memcpy(e, name, strlen(name));
+    memcpy(e + 8, ext, strlen(ext));
+    e[11] = attr;
+    e[26] = (uint8_t)(cl & 0xFF); e[27] = (uint8_t)(cl >> 8);
+    e[28] = (uint8_t)size;
+}
+
+static void build_subdir_image(void)
+{
+    build_image();
+    uint8_t *fat = disk + 512;
+    for (int c = 4; c <= 7; c++) { fat[c * 2] = 0xFF; fat[c * 2 + 1] = 0xFF; }
+    uint8_t *root = disk + 2 * 512;
+    put_dirent(root + 64, "SUB", "", 0x10, 4, 0);
+    root[96] = 0;                                   /* end of directory */
+
+    uint8_t *sub = disk + 5 * 512;                  /* cluster 4 */
+    put_dirent(sub +  0, ".",  "", 0x10, 4, 0);
+    put_dirent(sub + 32, "..", "", 0x10, 0, 0);
+    put_dirent(sub + 64, "INNER", "TXT", 0x20, 5, 5);
+    put_dirent(sub + 96, "DEEP", "", 0x10, 6, 0);
+    memcpy(disk + 6 * 512, "inner", 5);            /* cluster 5 */
+    uint8_t *deep = disk + 7 * 512;                 /* cluster 6 */
+    put_dirent(deep +  0, ".",  "", 0x10, 6, 0);
+    put_dirent(deep + 32, "..", "", 0x10, 4, 0);
+    put_dirent(deep + 64, "LEAF", "TXT", 0x20, 7, 4);
+    memcpy(disk + 8 * 512, "leaf", 4);            /* cluster 7 */
+}
+
+static void test_subdirs(void)
+{
+    build_subdir_image();
+    setup_fs();
+    fat16_mount(&g_fs);
+
+    vfs_node_t node;
+    ASSERT_EQ(fat16_vfs_ops.open(&g_fs, "/SUB/INNER.TXT", &node), 0, "open file in subdir");
+    ASSERT_EQ(node.size, 5u, "subdir file size");
+    uint8_t buf[8] = {0};
+    ASSERT_EQ(fat16_vfs_ops.read(&g_fs, &node, 0, 5, buf), 5, "read subdir file");
+    ASSERT(memcmp(buf, "inner", 5) == 0, "subdir file contents");
+
+    ASSERT_EQ(fat16_vfs_ops.open(&g_fs, "/sub/deep/leaf.txt", &node), 0, "two levels, any case");
+    ASSERT_EQ(fat16_vfs_ops.read(&g_fs, &node, 0, 4, buf), 4, "read nested file");
+    ASSERT(memcmp(buf, "leaf", 4) == 0, "nested file contents");
+    ASSERT_EQ(node.dir_sector, 8u - 1u, "dir_sector points at the subdir sector (for size write-back)");
+
+    ASSERT(fat16_vfs_ops.open(&g_fs, "/SUB/MISSING.TXT", &node) != 0, "missing file in subdir");
+    ASSERT(fat16_vfs_ops.open(&g_fs, "/HELLO.TXT/X", &node) != 0, "a file is not a directory");
+    ASSERT(fat16_vfs_ops.open(&g_fs, "/NOPE/INNER.TXT", &node) != 0, "missing directory");
+
+    vfs_stat_t st;
+    ASSERT_EQ(fat16_vfs_ops.stat(&g_fs, "/SUB", &st), 0, "stat directory");
+    ASSERT_EQ(st.type, (uint8_t)VFS_TYPE_DIR, "stat reports DIR");
+    ASSERT_EQ(fat16_vfs_ops.stat(&g_fs, "/SUB/DEEP/LEAF.TXT", &st), 0, "stat nested file");
+    ASSERT_EQ(st.size, 4u, "stat nested size");
+
+    vfs_dirent_t de;
+    ASSERT_EQ(fat16_vfs_ops.readdir(&g_fs, "/SUB", 0, &de), 0, "readdir /SUB [0]");
+    ASSERT(strcmp(de.name, "INNER.TXT") == 0, "first entry skips . and ..");
+    ASSERT_EQ(fat16_vfs_ops.readdir(&g_fs, "/SUB", 1, &de), 0, "readdir /SUB [1]");
+    ASSERT(strcmp(de.name, "DEEP") == 0 && de.type == VFS_TYPE_DIR, "subdir entry listed as DIR");
+    ASSERT(fat16_vfs_ops.readdir(&g_fs, "/SUB", 2, &de) != 0, "readdir /SUB end");
+}
+
 int main(void)
 {
     build_image();
@@ -653,6 +729,7 @@ int main(void)
     RUN_SUITE(test_remove_then_create_reuses_slot);
 
     RUN_SUITE(test_fsinfo);
+    RUN_SUITE(test_subdirs);       /* last: it rewrites the shared disk image */
 
     TEST_SUMMARY();
 }

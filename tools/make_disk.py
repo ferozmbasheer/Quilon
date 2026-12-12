@@ -35,7 +35,7 @@ BPS  = 512   # bytes per sector
 SPC  = 1     # sectors per cluster
 RSC  = 1     # reserved sector count (sector 0 = boot)
 NF   = 2     # number of FAT copies
-REC  = 64    # root entry count (64 × 32 B = 4 sectors)
+REC  = 128   # root entry count (128 × 32 B = 8 sectors)
 SPF  = 32    # sectors per FAT (8192 FAT16 entries — enough for 4 MB)
 
 # ── Derived layout ────────────────────────────────────────────────────────────
@@ -104,54 +104,136 @@ files = [
     ("SCROLL  ", "TXT", SCROLL_TXT),
 ]
 
-# ── ELF binaries ─────────────────────────────────────────────────────────────
-for path in ELF_PATHS:
-    if not os.path.isfile(path):
-        print(f"  warning: {path} not found, skipping", file=sys.stderr)
+# ── ELF binaries and data files ───────────────────────────────────────────────
+# Each argument is either a plain path (stored in the root under its uppercased
+# basename) or DEST=SRC, where DEST may contain directories: "tcc/include/stdio.h=
+# libc/include/stdio.h" creates /TCC/INCLUDE/STDIO.H.  Directory and file names
+# are 8.3 (uppercased); longer names are an error.
+class Dir(dict):
+    pass
+
+root = Dir()
+for name8, ext3, data in files:
+    root[(name8.strip(), ext3.strip())] = data
+
+def short(name):
+    n8, e3 = name_to_83(name)
+    base, ext = n8.rstrip(), e3.rstrip()
+    stem = name.upper().rsplit('.', 1)[0] if '.' in name else name.upper()
+    ext_full = name.upper().rsplit('.', 1)[1] if '.' in name else ''
+    if len(stem) > 8 or len(ext_full) > 3:
+        print(f"  error: '{name}' is not a valid 8.3 name", file=sys.stderr)
+        sys.exit(1)
+    return (base, ext)
+
+def add_file(dest, data):
+    parts = [p for p in dest.split('/') if p]
+    d = root
+    for p in parts[:-1]:
+        k = short(p)
+        d = d.setdefault(k, Dir())
+    d[short(parts[-1])] = data
+
+for arg in ELF_PATHS:
+    dest, _, src = arg.partition('=') if '=' in arg else (os.path.basename(arg), '', arg)
+    if not os.path.isfile(src):
+        print(f"  warning: {src} not found, skipping", file=sys.stderr)
         continue
-    with open(path, 'rb') as f:
-        data = f.read()
-    name8, ext3 = name_to_83(os.path.basename(path))
-    files.append((name8, ext3, data))
+    with open(src, 'rb') as f:
+        add_file(dest, f.read())
 
-# ── Write files into data region, building FAT chain ─────────────────────────
-entries = []
+# ── Allocate clusters, building the FAT chain ─────────────────────────────────
 next_cl = 2
+nfiles = 0
+listing = []
 
-for name8, ext3, content in files:
-    start      = next_cl
-    n_clusters = max(1, (len(content) + SS * SPC - 1) // (SS * SPC))
-
+def alloc_chain(content):
+    """Write content into fresh clusters; returns first cluster (0 if empty)."""
+    global next_cl
+    if not content:
+        return 0
+    start = next_cl
+    n_clusters = (len(content) + SS * SPC - 1) // (SS * SPC)
     for i in range(n_clusters):
-        lba   = DATA_LBA + (next_cl - 2) * SPC
+        lba = DATA_LBA + (next_cl - 2) * SPC
         chunk = content[i * SS * SPC : (i + 1) * SS * SPC]
         disk[lba * SS : lba * SS + len(chunk)] = chunk
-
         nxt = next_cl + 1 if i < n_clusters - 1 else 0xFFFF
         struct.pack_into('<H', fat, next_cl * 2, nxt)
         next_cl += 1
+    return start
 
-    entries.append((name8, ext3, start, len(content)))
+def dirent(name, ext, attr, cl, size):
+    e = bytearray(32)
+    e[0:8] = name.ljust(8).encode('ascii')
+    e[8:11] = ext.ljust(3).encode('ascii')
+    e[11] = attr
+    struct.pack_into('<H', e, 26, cl)
+    struct.pack_into('<I', e, 28, size)
+    return bytes(e)
+
+def build(d, parent_cl, path):
+    """Return the 32-byte entries of directory d (children written first)."""
+    global nfiles
+    out = []
+    for (name, ext), val in d.items():
+        if isinstance(val, Dir):
+            # A directory needs its own cluster number before its entries
+            # (for '..' in children), so reserve a cluster, then fill it.
+            my_cl = next_cl_reserve()
+            body = build(val, my_cl, path + name + '/')
+            entries = [dirent('.', '', 0x10, my_cl, 0), dirent('..', '', 0x10, parent_cl, 0)] + body
+            data = b''.join(entries)
+            fill_reserved(my_cl, data)
+            out.append(dirent(name, ext, 0x10, my_cl, 0))
+        else:
+            cl = alloc_chain(val)
+            out.append(dirent(name, ext, 0x20, cl, len(val)))
+            nfiles += 1
+            listing.append((path + name + ('.' + ext if ext else ''), len(val), cl))
+    return out
+
+reserved = {}
+def next_cl_reserve():
+    global next_cl
+    cl = next_cl
+    next_cl += 1
+    reserved[cl] = True
+    return cl
+
+def fill_reserved(cl, data):
+    """Write a directory's entries into its reserved cluster (+ extra clusters)."""
+    global next_cl
+    chunks = [data[i:i + SS * SPC] for i in range(0, max(len(data), 1), SS * SPC)]
+    cls = [cl]
+    for _ in chunks[1:]:
+        cls.append(next_cl); next_cl += 1
+    for i, c in enumerate(cls):
+        lba = DATA_LBA + (c - 2) * SPC
+        disk[lba * SS : lba * SS + len(chunks[i])] = chunks[i]
+        struct.pack_into('<H', fat, c * 2, cls[i + 1] if i + 1 < len(cls) else 0xFFFF)
+
+root_entries = build(root, 0, '/')
+if len(root_entries) > REC:
+    print(f"  error: {len(root_entries)} root entries exceed {REC}", file=sys.stderr)
+    sys.exit(1)
+if next_cl - 2 > (TOTAL - DATA_LBA) // SPC or next_cl > SPF * SS // 2:
+    print("  error: disk image is full", file=sys.stderr)
+    sys.exit(1)
 
 # Write both FAT copies
 for fi in range(NF):
     off = (FAT_LBA + fi * SPF) * SS
     disk[off : off + SPF * SS] = fat
 
-# ── Root directory entries ────────────────────────────────────────────────────
-for idx, (name8, ext3, cl, size) in enumerate(entries):
-    e = ROOT_LBA * SS + idx * 32
-    disk[e   : e+8]  = name8.encode('ascii')
-    disk[e+8 : e+11] = ext3.encode('ascii')
-    disk[e+11]       = 0x20   # attribute: archive
-    struct.pack_into('<H', disk, e + 26, cl)
-    struct.pack_into('<I', disk, e + 28, size)
+# ── Root directory ────────────────────────────────────────────────────────────
+for idx, e in enumerate(root_entries):
+    disk[ROOT_LBA * SS + idx * 32 : ROOT_LBA * SS + idx * 32 + 32] = e
 
 with open(OUT, 'wb') as f:
     f.write(disk)
 
-print(f"disk: {OUT}  ({TOTAL * SS // 1024} KB FAT16, {len(entries)} files)")
-for name8, ext3, cl, size in entries:
+print(f"disk: {OUT}  ({TOTAL * SS // 1024} KB FAT16, {nfiles} files)")
+for path, size, cl in listing:
     n_cl = max(1, (size + SS * SPC - 1) // (SS * SPC))
-    print(f"  {name8.strip()}.{ext3.strip():<3}  {size:>6} bytes"
-          f"  clusters {cl}–{cl + n_cl - 1}")
+    print(f"  {path:<24} {size:>7} bytes  clusters {cl}-{cl + n_cl - 1}")

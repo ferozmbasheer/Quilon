@@ -58,7 +58,24 @@ PROG_ELFS := $(foreach d,$(PROG_DIRS),$(d)/$(d).elf) wm/wm.elf
 ASM_ELFS = hello.elf
 
 # Extra data files copied onto both disk images (name = uppercased basename).
-DATA_FILES = lua/test.lua
+DATA_FILES = lua/test.lua tcc/tcctest.c
+
+# TinyCC's runtime on the FAT16 disk (DEST=SRC pairs, see tools/make_disk.py):
+# /TCC/INCLUDE (our libc headers + tcc's stdarg/stddef/stdbool/varargs) and
+# /TCC/LIB (libc.a, crt0.o, libtcc1.a).  ext2 would need case-matching names, so
+# it is FAT16-only for now.
+TCC_LIBC_HDRS := $(shell find libc/include -type f)
+TCC_TREE = $(foreach h,$(TCC_LIBC_HDRS),tcc/include/$(patsubst libc/include/%,%,$(h))=$(h)) \
+           $(foreach h,stdarg.h stddef.h stdbool.h varargs.h,tcc/include/$(h)=tcc/tccsrc/include/$(h)) \
+           tcc/lib/libc.a=$(LIBC_A) tcc/lib/crt0.o=$(CRT0_O) tcc/lib/libtcc1.a=tcc/libtcc1.a
+
+# libtcc1.a: the 64-bit-arithmetic / alloca helpers tcc-compiled code links against.
+tcc/libtcc1.o: tcc/tccsrc/lib/libtcc1.c
+	$(CC) -m32 -ffreestanding -fno-pie -fno-stack-protector -O2 -w -c -o $@ $<
+tcc/alloca86.o: tcc/tccsrc/lib/alloca86.S
+	$(CC) -m32 -c -o $@ $<
+tcc/libtcc1.a: tcc/libtcc1.o tcc/alloca86.o
+	i686-elf-ar rcs $@ $^
 
 # Disk image path (override: make disk DISK=/path/to/disk.img)
 DISK ?= ../disk.img
@@ -98,6 +115,12 @@ $(1)/src/%.o: $(1)/src/%.c
 endef
 $(foreach d,$(PROG_DIRS),$(eval $(call PROG_link,$(d))))
 
+# TinyCC (ROADMAP3 17.3): single translation unit (tcc.c = main.c includes the rest
+# from tccsrc/); target i386, static only, Quilon libc shims via quilon_compat.h.
+tcc/%.o: CFLAGS += -Os -std=gnu99 -Itcc/tccsrc -Itcc -DTCC_TARGET_I386=1 -DONE_SOURCE=1 \
+                   -include tcc/quilon_compat.h -Wno-unused-function -Wno-misleading-indentation \
+                   -Wno-unused-but-set-variable -Wno-implicit-fallthrough -Wno-format -Wno-parentheses
+
 # Lua (ROADMAP3 17.1): vendored C99 sources; only the include path and dialect differ.
 lua/%.o: CFLAGS += -std=gnu99 -Ilua/src -Wno-unused-function -Wno-misleading-indentation
 
@@ -124,8 +147,8 @@ desktop.bmp: $(WALLPAPER)
 endif
 
 # ── Disk image ────────────────────────────────────────────────────────────────
-disk: all $(WALLPAPER_FILES)
-	python3 ../tools/make_disk.py $(DISK) $(ASM_ELFS) $(PROG_ELFS) $(WALLPAPER_FILES) $(DATA_FILES)
+disk: all $(WALLPAPER_FILES) tcc/libtcc1.a
+	python3 ../tools/make_disk.py $(DISK) $(ASM_ELFS) $(PROG_ELFS) $(WALLPAPER_FILES) $(DATA_FILES) $(TCC_TREE)
 
 # ext2 image with the same contents (section 16.2).  Needs mke2fs on the host.
 # The kernel probes ext2 before FAT16, so booting with this image attached

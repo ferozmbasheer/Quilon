@@ -392,7 +392,7 @@ static int match_word(const char *p, const char *w)
     return w[i] == '\0' ? i : 0;
 }
 
-double strtod(const char *s, char **end)
+long double strtold(const char *s, char **end)
 {
     const char *p = s;
     while (is_space(*p)) p++;
@@ -402,7 +402,7 @@ double strtod(const char *s, char **end)
     int k;
     if ((k = match_word(p, "infinity")) || (k = match_word(p, "inf"))) {
         if (end) *end = (char *)(p + k);
-        return neg ? -HUGE_VAL : HUGE_VAL;
+        return neg ? -(long double)HUGE_VAL : (long double)HUGE_VAL;
     }
     if ((k = match_word(p, "nan"))) {
         if (end) *end = (char *)(p + k);
@@ -442,10 +442,19 @@ double strtod(const char *s, char **end)
         while (e) { if (e & 1) sc *= b; b *= b; e >>= 1; }
         r = dexp < 0 ? r / sc : r * sc;
     }
-    double d = (double)r;
-    if (isinf(d)) errno = ERANGE;
-    return neg ? -d : d;
+    if (r > (long double)DBL_MAX) errno = ERANGE;
+    return neg ? -r : r;
 }
+
+double strtod(const char *s, char **end)
+{
+    long double v = strtold(s, end);
+    double d = (double)v;
+    if (isinf(d)) errno = ERANGE;
+    return d;
+}
+
+float strtof(const char *s, char **end) { return (float)strtold(s, end); }
 
 double atof(const char *s) { return strtod(s, (char **)0); }
 

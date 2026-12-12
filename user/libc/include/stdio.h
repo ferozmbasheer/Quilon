@@ -63,6 +63,9 @@ void   clearerr(FILE *f);
 int    fileno(FILE *f);
 int    setvbuf(FILE *f, char *buf, int mode, size_t size);
 int    remove(const char *path);
+int    sscanf(const char *s, const char *fmt, ...);
+int    vsscanf(const char *s, const char *fmt, va_list ap);
+FILE  *fdopen(int fd, const char *mode);
 int    rename(const char *oldpath, const char *newpath);
 FILE  *freopen(const char *path, const char *mode, FILE *f);
 FILE  *tmpfile(void);                 /* unsupported: always NULL */

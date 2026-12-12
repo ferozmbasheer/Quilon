@@ -287,47 +287,94 @@ static int is_valid_entry(const fat16_dirent_t *e)
     return 1;
 }
 
+/* -- Directory search with subdirectory support --------------------------- *
+ * dir_cl == 0 is the fixed root area; otherwise a cluster chain.  Uses
+ * sector_buf (also clobbered by fat16_next_cluster, so the chain is advanced
+ * only after a cluster's sectors have been scanned).  On a hit, *ent is a copy
+ * of the entry and *lba / *idx say where it lives (for size write-back). */
+static int fat16_dir_find(fat16_ctx_t *fs, uint16_t dir_cl,
+                          const char name83[8], const char ext83[3],
+                          fat16_dirent_t *ent, uint32_t *lba, uint8_t *idx)
+{
+    const int ppe = 512 / (int)sizeof(fat16_dirent_t);
+    uint32_t nsec;
+    uint16_t cl = dir_cl;
+
+    if (dir_cl == 0)
+        nsec = ((uint32_t)fs->root_entry_count * 32u + 511u) / 512u;
+    else
+        nsec = fs->sectors_per_cluster;
+
+    for (;;) {
+        for (uint32_t sec = 0; sec < nsec; sec++) {
+            uint32_t l = (dir_cl == 0) ? fs->root_dir_lba + sec
+                                       : fat16_cluster_lba(fs, cl) + sec;
+            if (fs->sector_read(fs->ctx, l, sector_buf) < 0) return -1;
+            fat16_dirent_t *dir = (fat16_dirent_t *)(void *)sector_buf;
+            for (int i = 0; i < ppe; i++) {
+                int v = is_valid_entry(&dir[i]);
+                if (v < 0) return -1;            /* end of directory */
+                if (v == 0) continue;
+                if (memcmp(dir[i].name, name83, 8) == 0 &&
+                    memcmp(dir[i].ext,  ext83,  3) == 0) {
+                    *ent = dir[i]; *lba = l; *idx = (uint8_t)i;
+                    return 0;
+                }
+            }
+        }
+        if (dir_cl == 0) return -1;
+        cl = fat16_next_cluster(fs, cl);
+        if (cl < 2 || cl >= 0xFFF8) return -1;
+    }
+}
+
+/* Resolve "/a/b/c.ext" to its directory entry.  Returns 0 on success, -1 if
+ * missing or a non-final component is not a directory, 1 for the root itself. */
+static int fat16_resolve(fat16_ctx_t *fs, const char *path,
+                         fat16_dirent_t *ent, uint32_t *lba, uint8_t *idx)
+{
+    uint16_t dir = 0;
+    const char *p = path;
+    while (*p == '/') p++;
+    if (!*p) return 1;
+    for (;;) {
+        char comp[16];
+        int n = 0;
+        while (*p && *p != '/') {
+            if (n >= 15) return -1;
+            comp[n++] = *p++;
+        }
+        comp[n] = '\0';
+        while (*p == '/') p++;
+        char name83[8], ext83[3];
+        if (path_to_83(comp, name83, ext83) < 0) return -1;
+        if (fat16_dir_find(fs, dir, name83, ext83, ent, lba, idx) < 0) return -1;
+        if (!*p) return 0;
+        if (!(ent->attr & FAT_ATTR_DIRECTORY) || ent->first_cluster == 0) return -1;
+        dir = ent->first_cluster;
+    }
+}
+
 /* -- VFS driver functions -------------------------------------------------- */
 
 static int fat16_open(void *ctx, const char *path, vfs_node_t *out)
 {
     fat16_ctx_t *fs = (fat16_ctx_t *)ctx;
-    char name83[8], ext83[3];
+    fat16_dirent_t e;
+    uint32_t lba;
+    uint8_t  idx;
 
-    if (path_to_83(path, name83, ext83) < 0)
+    if (fat16_resolve(fs, path, &e, &lba, &idx) != 0)
         return -1;
 
-    uint32_t root_sectors =
-        ((uint32_t)fs->root_entry_count * 32u + 511u) / 512u;
-
-    for (uint32_t sec = 0; sec < root_sectors; sec++) {
-        if (fs->sector_read(fs->ctx, fs->root_dir_lba + sec, sector_buf) < 0)
-            return -1;
-
-        fat16_dirent_t *dir = (fat16_dirent_t *)(void *)sector_buf;
-        int ppe = 512 / (int)sizeof(fat16_dirent_t);
-
-        for (int i = 0; i < ppe; i++) {
-            int v = is_valid_entry(&dir[i]);
-            if (v < 0) return -1;   /* end of directory */
-            if (v == 0) continue;
-
-            if (memcmp(dir[i].name, name83, 8) == 0 &&
-                memcmp(dir[i].ext,  ext83,  3) == 0) {
-                out->inode         = dir[i].first_cluster;
-                out->size          = dir[i].file_size;
-                out->type          = (dir[i].attr & FAT_ATTR_DIRECTORY)
-                                       ? VFS_TYPE_DIR : VFS_TYPE_FILE;
-                out->in_use        = 1;
-                out->offset        = 0;
-                out->dir_sector    = fs->root_dir_lba + sec;
-                out->dir_entry_idx = (uint8_t)i;
-                return 0;
-            }
-        }
-    }
-
-    return -1;
+    out->inode         = e.first_cluster;
+    out->size          = e.file_size;
+    out->type          = (e.attr & FAT_ATTR_DIRECTORY) ? VFS_TYPE_DIR : VFS_TYPE_FILE;
+    out->in_use        = 1;
+    out->offset        = 0;
+    out->dir_sector    = lba;
+    out->dir_entry_idx = idx;
+    return 0;
 }
 
 /*
@@ -418,40 +465,44 @@ static int fat16_readdir(void *ctx, const char *path, uint32_t index,
                      (path[0] == '/' && path[1] == '\0'));
 
     if (!list_root) {
-        /* Locate the subdirectory entry in the root to get first_cluster. */
-        const char *dname = (path[0] == '/') ? path + 1 : path;
-        char name83[8], ext83[3];
-        if (path_to_83(dname, name83, ext83) < 0) return -1;
+        fat16_dirent_t e;
+        uint32_t lba;
+        uint8_t  idx;
+        if (fat16_resolve(fs, path, &e, &lba, &idx) != 0) return -1;
+        if (!(e.attr & FAT_ATTR_DIRECTORY) || e.first_cluster == 0) return -1;
 
-        uint32_t root_sectors =
-            ((uint32_t)fs->root_entry_count * 32u + 511u) / 512u;
-        uint16_t first_cluster = 0xFFFF;
-
-        for (uint32_t sec = 0; sec < root_sectors; sec++) {
-            if (fs->sector_read(fs->ctx, fs->root_dir_lba + sec, sector_buf) < 0)
-                return -1;
-            fat16_dirent_t *dir = (fat16_dirent_t *)(void *)sector_buf;
-            int ppe = 512 / (int)sizeof(fat16_dirent_t);
-            for (int i = 0; i < ppe; i++) {
-                int v = is_valid_entry(&dir[i]);
-                if (v < 0) goto dir_not_found;
-                if (v == 0) continue;
-                if ((dir[i].attr & FAT_ATTR_DIRECTORY) &&
-                    memcmp(dir[i].name, name83, 8) == 0 &&
-                    memcmp(dir[i].ext,  ext83,  3) == 0) {
-                    first_cluster = dir[i].first_cluster;
-                    goto dir_found;
+        const int ppe = 512 / (int)sizeof(fat16_dirent_t);
+        uint32_t count = 0;
+        uint16_t cl = e.first_cluster;
+        for (;;) {
+            for (uint32_t sec = 0; sec < fs->sectors_per_cluster; sec++) {
+                if (fs->sector_read(fs->ctx, fat16_cluster_lba(fs, cl) + sec, sector_buf) < 0)
+                    return -1;
+                fat16_dirent_t *dir = (fat16_dirent_t *)(void *)sector_buf;
+                for (int i = 0; i < ppe; i++) {
+                    int v = is_valid_entry(&dir[i]);
+                    if (v < 0) return -1;
+                    if (v == 0 || dir[i].name[0] == '.') continue;   /* skip . and .. */
+                    if (count == index) {
+                        int oi = 0;
+                        for (int k = 0; k < 8 && dir[i].name[k] != ' '; k++)
+                            out->name[oi++] = dir[i].name[k];
+                        if (dir[i].ext[0] != ' ') {
+                            out->name[oi++] = '.';
+                            for (int k = 0; k < 3 && dir[i].ext[k] != ' '; k++)
+                                out->name[oi++] = dir[i].ext[k];
+                        }
+                        out->name[oi] = '\0';
+                        out->size = dir[i].file_size;
+                        out->type = (dir[i].attr & FAT_ATTR_DIRECTORY) ? VFS_TYPE_DIR : VFS_TYPE_FILE;
+                        return 0;
+                    }
+                    count++;
                 }
             }
+            cl = fat16_next_cluster(fs, cl);
+            if (cl < 2 || cl >= 0xFFF8) return -1;
         }
-dir_not_found:
-        return -1;
-dir_found:
-        /* Directories created by fat16_mkdir have first_cluster == 0 (empty). */
-        if (first_cluster == 0) return -1;
-        /* Non-zero cluster chains are not yet traversed -- empty listing. */
-        (void)first_cluster;
-        return -1;
     }
 
     /* -- Root directory listing (original behaviour) ---------------------- */
@@ -789,34 +840,13 @@ static int fat16_stat(void *ctx, const char *path, vfs_stat_t *out)
         return 0;
     }
 
-    char name83[8], ext83[3];
-    if (path_to_83(path, name83, ext83) < 0) return -1;
-
-    uint32_t root_sectors =
-        ((uint32_t)fs->root_entry_count * 32u + 511u) / 512u;
-
-    for (uint32_t sec = 0; sec < root_sectors; sec++) {
-        if (fs->sector_read(fs->ctx, fs->root_dir_lba + sec, sector_buf) < 0)
-            return -1;
-
-        fat16_dirent_t *dir = (fat16_dirent_t *)(void *)sector_buf;
-        int ppe = 512 / (int)sizeof(fat16_dirent_t);
-
-        for (int i = 0; i < ppe; i++) {
-            int v = is_valid_entry(&dir[i]);
-            if (v < 0) return -1;
-            if (v == 0) continue;
-
-            if (memcmp(dir[i].name, name83, 8) == 0 &&
-                memcmp(dir[i].ext,  ext83,  3) == 0) {
-                out->size = dir[i].file_size;
-                out->type = (dir[i].attr & FAT_ATTR_DIRECTORY)
-                              ? VFS_TYPE_DIR : VFS_TYPE_FILE;
-                return 0;
-            }
-        }
-    }
-    return -1;
+    fat16_dirent_t e;
+    uint32_t lba;
+    uint8_t  idx;
+    if (fat16_resolve(fs, path, &e, &lba, &idx) != 0) return -1;
+    out->size = e.file_size;
+    out->type = (e.attr & FAT_ATTR_DIRECTORY) ? VFS_TYPE_DIR : VFS_TYPE_FILE;
+    return 0;
 }
 
 /*
