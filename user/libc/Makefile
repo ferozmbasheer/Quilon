@@ -25,8 +25,8 @@ AR = i686-elf-ar
 CFLAGS = -m32 -ffreestanding -fno-pie -fno-stack-protector -O2 -Wall \
          -MMD -MP -Iinclude
 
-SRCS   = ctype.c time.c errno.c string.c stdio.c stdlib.c pthread.c signal.c
-OBJS   = ctype.o time.o setjmp.o errno.o string.o stdio.o stdlib.o syscall.o pthread.o signal.o
+SRCS   = file.c ctype.c time.c errno.c string.c stdio.c stdlib.c pthread.c signal.c
+OBJS   = file.o ctype.o time.o setjmp.o errno.o string.o stdio.o stdlib.o syscall.o pthread.o signal.o
 
 .PHONY: all clean
 
@@ -48,6 +48,9 @@ stdlib.o: stdlib.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 setjmp.o: setjmp.S
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+file.o: file.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 ctype.o: ctype.c

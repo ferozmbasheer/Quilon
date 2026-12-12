@@ -1,0 +1,262 @@
+/*
+ * Quilon user libc -- file.c: FILE* stdio over open/read/write/lseek.
+ *
+ * Each FILE has one 512-byte buffer used for either reading or writing at a
+ * time (mode switches flush / discard it and re-sync the kernel offset).
+ * Unbuffered streams (stdout/stderr) write straight through.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <errno.h>
+
+struct _FILE {
+    int  fd;
+    int  can_read, can_write, append;
+    int  unbuf;
+    int  eof, err;
+    int  ungot;                 /* pushed-back char or -1 */
+    int  wmode;                 /* buffer holds pending writes */
+    int  rpos, rlen;            /* read buffer cursor / valid bytes */
+    int  wlen;                  /* pending write bytes */
+    char buf[BUFSIZ];
+};
+
+static FILE std_in  = { 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, 0, 0, {0} };
+static FILE std_out = { 1, 0, 1, 0, 1, 0, 0, -1, 0, 0, 0, 0, {0} };
+static FILE std_err = { 2, 0, 1, 0, 1, 0, 0, -1, 0, 0, 0, 0, {0} };
+FILE *stdin = &std_in, *stdout = &std_out, *stderr = &std_err;
+
+#define MAX_OPEN 16
+static FILE  pool[MAX_OPEN];
+static char  pool_used[MAX_OPEN];
+
+static int flush_write(FILE *f)
+{
+    int off = 0;
+    while (off < f->wlen) {
+        int n = write(f->fd, f->buf + off, f->wlen - off);
+        if (n <= 0) { f->err = 1; f->wlen = 0; return EOF; }
+        off += n;
+    }
+    f->wlen = 0;
+    return 0;
+}
+
+/* Drop unread buffered input so the kernel offset matches the logical one. */
+static void sync_read(FILE *f)
+{
+    if (f->rlen > f->rpos)
+        lseek(f->fd, -(f->rlen - f->rpos), SEEK_CUR);
+    f->rpos = f->rlen = 0;
+    f->ungot = -1;
+}
+
+int fflush(FILE *f)
+{
+    if (!f) {                                   /* flush every open stream */
+        int rc = 0;
+        for (int i = 0; i < MAX_OPEN; i++)
+            if (pool_used[i] && fflush(&pool[i])) rc = EOF;
+        return rc;
+    }
+    return f->wmode ? flush_write(f) : 0;
+}
+
+FILE *fopen(const char *path, const char *mode)
+{
+    int rd = 0, wr = 0, app = 0, trunc = 0, plus = 0;
+    switch (mode ? mode[0] : 0) {
+    case 'r': rd = 1; break;
+    case 'w': wr = 1; trunc = 1; break;
+    case 'a': wr = 1; app = 1; break;
+    default: errno = EINVAL; return NULL;
+    }
+    for (const char *m = mode + 1; *m; m++) if (*m == '+') plus = 1;
+    if (plus) rd = wr = 1;
+
+    stat_t st;
+    int exists = (stat(path, &st) == 0);
+    if (exists && S_ISDIR(st.st_type) && wr) { errno = EISDIR; return NULL; }
+    if (!exists && mode[0] == 'r') { errno = ENOENT; return NULL; }
+    if (trunc && exists) fremove(path);
+    if (mode[0] != 'r' && (trunc || !exists))
+        if (create(path) != 0) return NULL;
+
+    int slot = -1;
+    for (int i = 0; i < MAX_OPEN; i++) if (!pool_used[i]) { slot = i; break; }
+    if (slot < 0) { errno = EMFILE; return NULL; }
+
+    int fd = open(path);
+    if (fd < 0) return NULL;
+    if (app) lseek(fd, 0, SEEK_END);
+
+    FILE *f = &pool[slot];
+    memset(f, 0, sizeof *f);
+    pool_used[slot] = 1;
+    f->fd = fd; f->can_read = rd; f->can_write = wr; f->append = app; f->ungot = -1;
+    return f;
+}
+
+int fclose(FILE *f)
+{
+    int rc = fflush(f);
+    if (f->wmode == 0) sync_read(f);
+    if (f->fd > 2 && close(f->fd) != 0) rc = EOF;
+    int i = (int)(f - pool);
+    if (i >= 0 && i < MAX_OPEN) pool_used[i] = 0;
+    return rc;
+}
+
+/* Refill the read buffer; returns bytes available (0 at EOF/error). */
+static int fill(FILE *f)
+{
+    if (f->wmode) { if (flush_write(f)) return 0; f->wmode = 0; }
+    int n = read(f->fd, f->buf, BUFSIZ);
+    if (n < 0) { f->err = 1; n = 0; }
+    if (n == 0) f->eof = 1;
+    f->rpos = 0; f->rlen = n;
+    return n;
+}
+
+int fgetc(FILE *f)
+{
+    if (!f->can_read) { f->err = 1; errno = EBADF; return EOF; }
+    if (f->ungot >= 0) { int c = f->ungot; f->ungot = -1; return c; }
+    if (f->rpos >= f->rlen && !fill(f)) return EOF;
+    return (unsigned char)f->buf[f->rpos++];
+}
+int getc(FILE *f)  { return fgetc(f); }
+int getchar(void)  { return fgetc(stdin); }
+
+int ungetc(int c, FILE *f)
+{
+    if (c == EOF || f->ungot >= 0) return EOF;
+    f->ungot = (unsigned char)c;
+    f->eof = 0;
+    return c;
+}
+
+size_t fread(void *buf, size_t size, size_t n, FILE *f)
+{
+    size_t total = size * n, got = 0;
+    char *p = (char *)buf;
+    if (!size || !n) return 0;
+    while (got < total) {
+        int c = fgetc(f);
+        if (c == EOF) break;
+        p[got++] = (char)c;
+    }
+    return got / size;
+}
+
+char *fgets(char *buf, int n, FILE *f)
+{
+    int i = 0;
+    if (n <= 0) return NULL;
+    while (i < n - 1) {
+        int c = fgetc(f);
+        if (c == EOF) break;
+        buf[i++] = (char)c;
+        if (c == '\n') break;
+    }
+    if (i == 0) return NULL;
+    buf[i] = '\0';
+    return buf;
+}
+
+int fputc(int c, FILE *f)
+{
+    if (!f->can_write) { f->err = 1; errno = EBADF; return EOF; }
+    if (!f->wmode) {
+        sync_read(f);
+        f->wmode = 1; f->wlen = 0;
+        if (f->append) lseek(f->fd, 0, SEEK_END);
+    }
+    f->buf[f->wlen++] = (char)c;
+    if (f->unbuf || f->wlen == BUFSIZ) { if (flush_write(f)) return EOF; }
+    return (unsigned char)c;
+}
+int putc(int c, FILE *f) { return fputc(c, f); }
+
+size_t fwrite(const void *buf, size_t size, size_t n, FILE *f)
+{
+    const char *p = (const char *)buf;
+    size_t total = size * n;
+    if (!size || !n) return 0;
+    if (f->unbuf && !f->wmode) {          /* write straight through */
+        size_t off = 0;
+        while (off < total) {
+            int w = write(f->fd, p + off, (int)(total - off));
+            if (w <= 0) { f->err = 1; break; }
+            off += (size_t)w;
+        }
+        return off / size;
+    }
+    for (size_t i = 0; i < total; i++)
+        if (fputc(p[i], f) == EOF) return i / size;
+    return n;
+}
+
+int fputs(const char *s, FILE *f)
+{
+    size_t n = strlen(s);
+    return fwrite(s, 1, n, f) == n ? 0 : EOF;
+}
+
+int vfprintf(FILE *f, const char *fmt, va_list ap)
+{
+    char small[256];
+    va_list ap2;
+    va_copy(ap2, ap);
+    int n = vsnprintf(small, sizeof small, fmt, ap);
+    if (n < 0) { va_end(ap2); return n; }
+    if ((size_t)n < sizeof small) { va_end(ap2); fwrite(small, 1, (size_t)n, f); return n; }
+    char *big = malloc((size_t)n + 1);
+    if (!big) { va_end(ap2); return -1; }
+    vsnprintf(big, (size_t)n + 1, fmt, ap2);
+    va_end(ap2);
+    fwrite(big, 1, (size_t)n, f);
+    free(big);
+    return n;
+}
+
+int fprintf(FILE *f, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vfprintf(f, fmt, ap);
+    va_end(ap);
+    return n;
+}
+
+int fseek(FILE *f, long off, int whence)
+{
+    if (f->wmode) { if (flush_write(f)) return -1; f->wmode = 0; }
+    else if (whence == SEEK_CUR) off -= (f->rlen - f->rpos) + (f->ungot >= 0);
+    f->rpos = f->rlen = 0; f->ungot = -1;
+    f->eof = 0;
+    return lseek(f->fd, (int)off, whence) < 0 ? -1 : 0;
+}
+
+long ftell(FILE *f)
+{
+    int pos = lseek(f->fd, 0, SEEK_CUR);
+    if (pos < 0) return -1;
+    if (f->wmode) return pos + f->wlen;
+    return pos - (f->rlen - f->rpos) - (f->ungot >= 0);
+}
+
+void rewind(FILE *f) { fseek(f, 0, SEEK_SET); f->err = 0; }
+int  feof(FILE *f)   { return f->eof; }
+int  ferror(FILE *f) { return f->err; }
+void clearerr(FILE *f) { f->eof = f->err = 0; }
+int  fileno(FILE *f) { return f->fd; }
+int  setvbuf(FILE *f, char *buf, int mode, size_t size)
+{
+    (void)buf; (void)size;
+    f->unbuf = (mode == _IONBF);
+    return 0;
+}
+int  remove(const char *path) { return fremove(path); }

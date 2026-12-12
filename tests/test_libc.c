@@ -44,6 +44,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <ctype.h>
+#include <sys/stat.h>
 #include <time.h>
 
 /* -- Mocks -------------------------------------------------------��----------
@@ -58,6 +59,66 @@
 
 static char   out_buf[4096];
 static int    out_pos = 0;
+
+
+/* -- In-memory filesystem mock for FILE* tests ------------------------------ */
+#define MF_MAX 4
+static struct { char name[16]; char data[2048]; int size, used; } mf[MF_MAX];
+static struct { int file, pos; } mfd[8];     /* fd = index + 3 */
+
+static int mf_find(const char *p)
+{
+    for (int i = 0; i < MF_MAX; i++) if (mf[i].used && strcmp(mf[i].name, p) == 0) return i;
+    return -1;
+}
+int create(const char *p)
+{
+    if (mf_find(p) >= 0) return -1;
+    for (int i = 0; i < MF_MAX; i++) if (!mf[i].used) {
+        mf[i].used = 1; mf[i].size = 0; strncpy(mf[i].name, p, 15); return 0;
+    }
+    return -1;
+}
+int fremove(const char *p) { int i = mf_find(p); if (i < 0) return -1; mf[i].used = 0; return 0; }
+int stat(const char *p, stat_t *o)
+{
+    int i = mf_find(p); if (i < 0) return -1;
+    o->st_size = (unsigned)mf[i].size; o->st_type = 0; return 0;
+}
+int open(const char *p)
+{
+    int i = mf_find(p); if (i < 0) return -1;
+    for (int d = 0; d < 8; d++) if (!mfd[d].file) { mfd[d].file = i + 1; mfd[d].pos = 0; return d + 3; }
+    return -1;
+}
+int close(int fd) { if (fd < 3 || fd > 10) return -1; mfd[fd-3].file = 0; return 0; }
+int read(int fd, void *buf, int len)
+{
+    if (fd < 3 || !mfd[fd-3].file) return -1;
+    int f = mfd[fd-3].file - 1, left = mf[f].size - mfd[fd-3].pos;
+    if (len > left) len = left;
+    if (len < 0) len = 0;
+    memcpy(buf, mf[f].data + mfd[fd-3].pos, (size_t)len);
+    mfd[fd-3].pos += len;
+    return len;
+}
+int lseek(int fd, int off, int whence)
+{
+    if (fd < 3 || !mfd[fd-3].file) return -1;
+    int f = mfd[fd-3].file - 1;
+    int base = whence == 0 ? 0 : whence == 1 ? mfd[fd-3].pos : mf[f].size;
+    if (base + off < 0) return -1;
+    return mfd[fd-3].pos = base + off;
+}
+static int mf_write(int fd, const char *buf, int len)
+{
+    if (fd < 3 || !mfd[fd-3].file) return -1;
+    int f = mfd[fd-3].file - 1;
+    memcpy(mf[f].data + mfd[fd-3].pos, buf, (size_t)len);
+    mfd[fd-3].pos += len;
+    if (mfd[fd-3].pos > mf[f].size) mf[f].size = mfd[fd-3].pos;
+    return len;
+}
 
 /*
  * write() mock -- matches framework.h: extern long write(int, const void *, unsigned long)
@@ -78,6 +139,7 @@ long write(int fd, const void *buf, unsigned long len)
             out_buf[out_pos++] = s[i];
         return (long)len;
     }
+    if (fd >= 3) return mf_write(fd, (const char *)buf, (int)len);
     /* Pass through to the real kernel write (x86-64 Linux syscall 1). */
     long ret;
     __asm__ volatile (
@@ -532,6 +594,69 @@ static void test_atexit(void)
     ASSERT(getenv("HOME") == NULL, "getenv: no environment");
 }
 
+
+static void test_file_stdio(void)
+{
+    ASSERT(fopen("nofile", "r") == NULL, "fopen missing file for read -> NULL");
+    FILE *f = fopen("a.txt", "w");
+    ASSERT(f != NULL, "fopen w creates");
+    fprintf(f, "line %d\n", 1);
+    fputs("second line\n", f);
+    fputc('x', f);
+    ASSERT_EQ(mf[0].size, 0, "writes are buffered until flush");
+    ASSERT_EQ(fclose(f), 0, "fclose flushes");
+    ASSERT_EQ(mf[0].size, 7 + 12 + 1, "file size after close");
+
+    f = fopen("a.txt", "r");
+    char line[64];
+    ASSERT(fgets(line, sizeof line, f) == line && strcmp(line, "line 1\n") == 0, "fgets line 1");
+    int c = fgetc(f);
+    ASSERT_EQ(c, 's', "fgetc");
+    ASSERT_EQ(ungetc(c, f), 's', "ungetc");
+    ASSERT(fgets(line, sizeof line, f) && strcmp(line, "second line\n") == 0, "fgets after ungetc");
+    ASSERT_EQ(ftell(f), 19, "ftell mid-file");
+    char rest[8];
+    ASSERT_EQ((int)fread(rest, 1, 8, f), 1, "fread short at EOF");
+    ASSERT(feof(f), "feof set");
+    ASSERT(fgets(line, sizeof line, f) == NULL, "fgets at EOF -> NULL");
+    ASSERT_EQ(fseek(f, 2, SEEK_SET), 0, "fseek set");
+    ASSERT_EQ(fgetc(f), 'n', "read after fseek");
+    ASSERT_EQ(fseek(f, 1, SEEK_CUR), 0, "fseek cur accounts for buffer");
+    ASSERT_EQ(fgetc(f), ' ', "fseek cur position");
+    rewind(f);
+    ASSERT_EQ(fgetc(f), 'l', "rewind");
+    ASSERT(fputc('z', f) == EOF, "write to read-only stream fails");
+    fclose(f);
+
+    f = fopen("a.txt", "a");
+    fputs("!!", f);
+    fclose(f);
+    ASSERT_EQ(mf[0].size, 22, "append adds at end");
+    f = fopen("a.txt", "r+");
+    fseek(f, 0, SEEK_SET);
+    fputc('L', f);
+    fseek(f, 0, SEEK_SET);
+    ASSERT_EQ(fgetc(f), 'L', "r+ read-after-write");
+    fclose(f);
+    f = fopen("a.txt", "w");
+    fclose(f);
+    ASSERT_EQ(mf[0].size, 0, "w truncates");
+    ASSERT_EQ(remove("a.txt"), 0, "remove");
+
+    char big[600];
+    memset(big, 'q', sizeof big - 1); big[sizeof big - 1] = 0;
+    f = fopen("big", "w");
+    ASSERT_EQ(fprintf(f, "%s", big), 599, "fprintf longer than the stack buffer");
+    fclose(f);
+    ASSERT_EQ(mf[0].size, 599, "long fprintf written");
+    remove("big");
+
+    out_pos = 0;
+    fprintf(stdout, "hi %d", 5);
+    out_buf[out_pos] = 0;
+    ASSERT_EQ(strcmp(out_buf, "hi 5"), 0, "stdout is unbuffered");
+}
+
 int main(void)
 {
     /* String */
@@ -561,6 +686,8 @@ int main(void)
     RUN_SUITE(test_ctype);
     RUN_SUITE(test_time);
     RUN_SUITE(test_atexit);
+
+    RUN_SUITE(test_file_stdio);
 
     /* stdio */
     RUN_SUITE(test_printf_decimal);

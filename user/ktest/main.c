@@ -702,6 +702,28 @@ static void test_setjmp(void)
     report("longjmp(env, 0) makes setjmp return 1", r == 1);
 }
 
+/* FILE* stdio over the real VFS (17.0.3). */
+static void test_file_stdio(void)
+{
+    FILE *f = fopen("stdiotst", "w");
+    if (!f) { report("FILE*: fopen(w) (skipped: read-only fs)", 1); return; }
+    fprintf(f, "hello %d\nsecond\n", 42);
+    fclose(f);
+    char line[32];
+    f = fopen("stdiotst", "r");
+    int ok = f && fgets(line, sizeof line, f) && strcmp(line, "hello 42\n") == 0
+             && fgets(line, sizeof line, f) && strcmp(line, "second\n") == 0
+             && fgets(line, sizeof line, f) == NULL && feof(f);
+    if (f) fclose(f);
+    report("FILE*: write, reopen, fgets round-trip", ok);
+    f = fopen("stdiotst", "a");
+    fputs("more\n", f);
+    fclose(f);
+    stat_t st;
+    report("FILE*: append extends the file", stat("stdiotst", &st) == 0 && st.st_size == 9 + 7 + 5);
+    fremove("stdiotst");
+}
+
 int main(void)
 {
     printf("ktest: kernel regression tests\r\n");
@@ -723,6 +745,7 @@ int main(void)
     test_fd_tables();
     test_cwd();
     test_setjmp();
+    test_file_stdio();
 
     if (failures == 0) printf("KTEST: ALL PASS\r\n");
     else               printf("KTEST: %d FAILED\r\n", failures);
