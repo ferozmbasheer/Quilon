@@ -21,6 +21,8 @@
 #   SMOKE_DISK      disk image to attach                 (default disk.img)
 #                   e.g. SMOKE_DISK=ext2.img to boot the ext2 image built by
 #                   `make -C user ext2disk` (section 16.2)
+#   RAMROOT=1       boot quilon-live.iso with NO disk: the root filesystem is the
+#                   RAM disk module inside the ISO (ROADMAP3 19.2)
 #   SMOKE_KEYS      text to type into the shell once its prompt is up, via the
 #                   QEMU monitor (tools/qemu_type.py); "\n" is Enter.
 #                   e.g. SMOKE_KEYS='exec ktest.elf\n' SMOKE_SENTINEL='KTEST: ALL PASS'
@@ -58,8 +60,19 @@ FAIL_PATTERN="${FAIL_PATTERN:-PANIC|Kernel panic|Exception|Unhandled interrupt|T
 
 # Build the ISO and user disk (reuses the existing script chain).
 . ./config.sh
-./iso.sh
-./create_disk.sh
+RAMROOT="${RAMROOT:-0}"
+if [ "$RAMROOT" = 1 ]; then
+    # Live image: root filesystem is a RAM disk module inside the ISO, and the
+    # VM gets no disk at all (ROADMAP3 19.2).
+    ./live_iso.sh
+    BOOT_ISO=quilon-live.iso
+    DISK_ARGS=""
+else
+    ./iso.sh
+    ./create_disk.sh
+    BOOT_ISO=quilon.iso
+    DISK_ARGS="-drive file=$SMOKE_DISK,format=raw,if=ide,index=1"
+fi
 
 LOG=$(mktemp /tmp/quilon-smoke.XXXXXX.log)
 MON=$(mktemp -u /tmp/quilon-smoke.XXXXXX.mon)
@@ -88,8 +101,8 @@ fi
 timeout "${SMOKE_TIMEOUT}" "$QEMU" \
     -monitor "unix:$MON,server,nowait" \
     -boot order=d \
-    -cdrom quilon.iso \
-    -drive file="$SMOKE_DISK",format=raw,if=ide,index=1 \
+    -cdrom "$BOOT_ISO" \
+    $DISK_ARGS \
     -device rtl8139,netdev=net0 \
     -netdev user,id=net0 \
     -smp 2 \

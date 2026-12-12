@@ -21,6 +21,7 @@
 #include <kernel/ata_dma.h>
 #include <kernel/vfs.h>
 #include <kernel/fat16.h>
+#include <kernel/ramdisk.h>
 #include <kernel/ext2.h>
 #include <kernel/elf.h>
 #include <kernel/process.h>
@@ -62,20 +63,23 @@ static ext2_ctx_t  ext2_fs_ctx;
  * volumes also carry.  Returns the name of the filesystem mounted, or NULL if
  * the drive holds neither.
  */
-static const char *mount_disk(int drive)
+typedef int (*sector_read_fn)(void *ctx, uint32_t lba, void *buf);
+typedef int (*sector_write_fn)(void *ctx, uint32_t lba, const void *buf);
+
+static const char *mount_blockdev(sector_read_fn rd, sector_write_fn wr, void *ctx)
 {
-	ext2_fs_ctx.sector_read  = ata_sector_read;
-	ext2_fs_ctx.sector_write = ata_sector_write;
-	ext2_fs_ctx.ctx          = (void *)(uintptr_t)drive;
+	ext2_fs_ctx.sector_read  = rd;
+	ext2_fs_ctx.sector_write = wr;
+	ext2_fs_ctx.ctx          = ctx;
 
 	if (ext2_probe(&ext2_fs_ctx) && ext2_mount(&ext2_fs_ctx) == 0) {
 		vfs_mount(&ext2_vfs_ops, &ext2_fs_ctx);
 		return "ext2";
 	}
 
-	fs_ctx.sector_read  = ata_sector_read;
-	fs_ctx.sector_write = ata_sector_write;
-	fs_ctx.ctx          = (void *)(uintptr_t)drive;
+	fs_ctx.sector_read  = rd;
+	fs_ctx.sector_write = wr;
+	fs_ctx.ctx          = ctx;
 
 	if (fat16_mount(&fs_ctx) == 0) {
 		vfs_mount(&fat16_vfs_ops, &fs_ctx);
@@ -83,6 +87,35 @@ static const char *mount_disk(int drive)
 	}
 
 	return (const char *)0;
+}
+
+static const char *mount_disk(int drive)
+{
+	return mount_blockdev(ata_sector_read, ata_sector_write,
+	                      (void *)(uintptr_t)drive);
+}
+
+/* -- Multiboot modules, identified by their string ------------------------- *
+ * grub.cfg names them ("module /boot/initrd.img initrd", "... root.img root")
+ * so nothing depends on their order.  A module with no string counts as the
+ * initrd, for old configs. */
+static const multiboot_module_t *find_module(const multiboot_info_t *mbi,
+                                             const char *name)
+{
+	if (!(mbi->flags & MULTIBOOT_FLAG_MODS) || mbi->mods_count == 0)
+		return (const multiboot_module_t *)0;
+	const multiboot_module_t *mods =
+	    (const multiboot_module_t *)(uintptr_t)mbi->mods_addr;
+	for (uint32_t i = 0; i < mbi->mods_count; i++) {
+		const char *str = mods[i].string
+		    ? (const char *)(uintptr_t)mods[i].string : "";
+		size_t n = strlen(name);
+		if (strncmp(str, name, n) == 0 && (str[n] == '\0' || str[n] == ' '))
+			return &mods[i];
+		if (strcmp(name, "initrd") == 0 && str[0] == '\0')
+			return &mods[i];
+	}
+	return (const multiboot_module_t *)0;
 }
 
 /* What init_initrd() found, reported by report_initrd() once the screen is up. */
@@ -107,11 +140,10 @@ static boot_initrd_t init_initrd(const multiboot_info_t *mbi)
 	static initrd_ctx_t ctx;
 	boot_initrd_t r = { 0, 0, 0, 0 };
 
-	if (!(mbi->flags & MULTIBOOT_FLAG_MODS) || mbi->mods_count == 0)
+	const multiboot_module_t *mod = find_module(mbi, "initrd");
+	if (!mod)
 		return r;
 
-	const multiboot_module_t *mod =
-	    (const multiboot_module_t *)(uintptr_t)mbi->mods_addr;
 	void    *addr = (void *)(uintptr_t)mod->mod_start;
 	uint32_t size = mod->mod_end - mod->mod_start;
 
@@ -155,9 +187,33 @@ static void report_initrd(const boot_initrd_t *r)
  * already mounted, which is why the loop is guarded by a local flag rather
  * than vfs_mounted().
  */
-static void init_storage(void)
+static ramdisk_t ramroot;
+
+/* mount_ramroot -- the "root" module, a whole disk image GRUB loaded into RAM
+ * (ROADMAP3 19.2).  Returns 1 if it became the VFS root. */
+static int mount_ramroot(const multiboot_info_t *mbi)
 {
+	const multiboot_module_t *mod = find_module(mbi, "root");
+	if (!mod)
+		return 0;
+	ramdisk_init(&ramroot, mod->mod_start, mod->mod_end - mod->mod_start);
+	const char *fs = mount_blockdev(ramdisk_sector_read, ramdisk_sector_write,
+	                                &ramroot);
+	if (!fs) {
+		printf("root: module 'root' (%u KiB) has no recognised filesystem\r\n",
+		       (unsigned)(ramroot.size / 1024));
+		return 0;
+	}
+	printf("root: %s on ramdisk (%u KiB)\r\n", fs, (unsigned)(ramroot.size / 1024));
+	return 1;
+}
+
+static void init_storage(const multiboot_info_t *mbi)
+{
+	int ram_root = mount_ramroot(mbi);
 	printf("ata: %d drive(s)\r\n", ata_initialize());
+	if (ram_root)
+		return;     /* a live ramdisk root wins; never touch the machine's disks */
 
 	static const int drives[2] = { ATA_MASTER, ATA_SLAVE };
 	int any_drive = 0, mounted = 0;
@@ -310,7 +366,7 @@ void kernel_main(void) {
 	init_display(mbi);
 	report_initrd(&initrd);
 
-	init_storage();
+	init_storage(mbi);
 	init_pci_and_nic();
 	init_cpus();
 	mouse_initialize();
