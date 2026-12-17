@@ -241,6 +241,14 @@ static uint32_t fat16_cluster_lba(fat16_ctx_t *fs, uint16_t cluster)
  * Writes exactly 8 bytes to out_name and 3 bytes to out_ext (no NUL).
  * Returns 0 on success, -1 if the name is empty, too long, or has multiple dots.
  */
+static int fat_bad_char(char c)
+{
+    static const char bad[] = "/\\\"*+,:;<=>?[]|";
+    for (const char *b = bad; *b; b++)
+        if (*b == c) return 1;
+    return 0;
+}
+
 static int path_to_83(const char *path, char out_name[8], char out_ext[3])
 {
     /* Strip leading '/' */
@@ -253,6 +261,10 @@ static int path_to_83(const char *path, char out_name[8], char out_ext[3])
 
     for (; *path; path++) {
         char c = *path;
+        /* '/' (a path leaf never contains one), control chars and the
+         * characters FAT forbids in short names. */
+        if ((unsigned char)c < 0x20 || c == 0x7F || fat_bad_char(c))
+            return -1;
         if (c >= 'a' && c <= 'z') c = (char)(c - 32);  /* to uppercase */
 
         if (c == '.') {
@@ -674,6 +686,179 @@ static int fat16_write(void *ctx, vfs_node_t *node, uint32_t offset,
     return (int)bytes_written;
 }
 
+/* -- Directory helpers for create / remove / mkdir / rename ----------------- */
+
+/* Zero every sector of data cluster `cl`.  Uses data_buf. */
+static int fat16_zero_cluster(fat16_ctx_t *fs, uint16_t cl)
+{
+    memset(data_buf, 0, sizeof(data_buf));
+    for (uint32_t s = 0; s < fs->sectors_per_cluster; s++)
+        if (fs->sector_write(fs->ctx, fat16_cluster_lba(fs, cl) + s, data_buf) < 0)
+            return -1;
+    return 0;
+}
+
+/*
+ * fat16_split_parent -- split "/a/b/leaf" into the cluster of directory
+ * "/a/b" (0 = root) and the 8.3 form of "leaf".  Returns 0, or -1 if the
+ * parent does not exist / is not a directory (or has no cluster yet), or the
+ * leaf is not a valid short name.  Uses sector_buf.
+ */
+static int fat16_split_parent(fat16_ctx_t *fs, const char *path,
+                              uint16_t *parent_cl,
+                              char name83[8], char ext83[3])
+{
+    size_t len = strlen(path);
+    while (len > 1 && path[len - 1] == '/') len--;      /* trailing slashes */
+    size_t slash = len;
+    while (slash > 0 && path[slash - 1] != '/') slash--;
+    /* leaf = path[slash..len), parent = path[0..slash) */
+    char leaf[16];
+    size_t ll = len - slash;
+    if (ll == 0 || ll >= sizeof(leaf)) return -1;
+    memcpy(leaf, path + slash, ll);
+    leaf[ll] = '\0';
+    if (path_to_83(leaf, name83, ext83) < 0) return -1;
+
+    char parent[96];
+    if (slash >= sizeof(parent)) return -1;
+    memcpy(parent, path, slash);
+    parent[slash] = '\0';
+
+    *parent_cl = 0;
+    fat16_dirent_t e; uint32_t lba; uint8_t idx;
+    int r = fat16_resolve(fs, parent, &e, &lba, &idx);
+    if (r == 1) return 0;                               /* the root */
+    if (r != 0) return -1;
+    if (!(e.attr & FAT_ATTR_DIRECTORY) || e.first_cluster < 2) return -1;
+    *parent_cl = e.first_cluster;
+    return 0;
+}
+
+/*
+ * fat16_dir_alloc_slot -- locate a free (0x00 / 0xE5) entry in directory
+ * `dir_cl` (0 = root), extending a full subdirectory by one zeroed cluster.
+ * On success *lba / *idx name the slot.  The root cannot grow: -1 if full.
+ * Clobbers sector_buf and data_buf.
+ */
+static int fat16_dir_alloc_slot(fat16_ctx_t *fs, uint16_t dir_cl,
+                                uint32_t *lba, uint8_t *idx)
+{
+    const int ppe = 512 / (int)sizeof(fat16_dirent_t);
+    uint32_t nsec = (dir_cl == 0)
+        ? ((uint32_t)fs->root_entry_count * 32u + 511u) / 512u
+        : fs->sectors_per_cluster;
+    uint16_t cl = dir_cl;
+
+    for (;;) {
+        for (uint32_t sec = 0; sec < nsec; sec++) {
+            uint32_t l = (dir_cl == 0) ? fs->root_dir_lba + sec
+                                       : fat16_cluster_lba(fs, cl) + sec;
+            if (fs->sector_read(fs->ctx, l, sector_buf) < 0) return -1;
+            fat16_dirent_t *dir = (fat16_dirent_t *)(void *)sector_buf;
+            for (int i = 0; i < ppe; i++) {
+                uint8_t first = (uint8_t)dir[i].name[0];
+                if (first == 0x00 || first == 0xE5) {
+                    *lba = l; *idx = (uint8_t)i;
+                    return 0;
+                }
+            }
+        }
+        if (dir_cl == 0) return -1;                     /* root is full */
+        uint16_t next = fat16_next_cluster(fs, cl);
+        if (next < 2 || next >= 0xFFF8) {               /* end: extend */
+            uint16_t n = fat16_alloc_cluster(fs);
+            if (n == 0) return -1;
+            if (fat16_zero_cluster(fs, n) < 0 ||
+                fat16_write_fat_entry(fs, cl, n) < 0) {
+                fat16_write_fat_entry(fs, n, 0x0000);
+                return -1;
+            }
+            *lba = fat16_cluster_lba(fs, n); *idx = 0;
+            return 0;
+        }
+        cl = next;
+    }
+}
+
+/* Store a new entry in the slot at lba/idx.  Uses sector_buf. */
+static int fat16_put_dirent(fat16_ctx_t *fs, uint32_t lba, uint8_t idx,
+                            const char name83[8], const char ext83[3],
+                            uint8_t attr, uint16_t first_cluster)
+{
+    if (fs->sector_read(fs->ctx, lba, sector_buf) < 0) return -1;
+    fat16_dirent_t *dir = (fat16_dirent_t *)(void *)sector_buf;
+    memset(&dir[idx], 0, sizeof(fat16_dirent_t));
+    memcpy(dir[idx].name, name83, 8);
+    memcpy(dir[idx].ext,  ext83,  3);
+    dir[idx].attr          = attr;
+    dir[idx].first_cluster = first_cluster;
+    dir[idx].file_size     = 0;
+    return fs->sector_write(fs->ctx, lba, sector_buf) < 0 ? -1 : 0;
+}
+
+/* 1 if subdirectory `cl` holds no entries besides "." and "..". */
+static int fat16_dir_is_empty(fat16_ctx_t *fs, uint16_t cl)
+{
+    const int ppe = 512 / (int)sizeof(fat16_dirent_t);
+    while (cl >= 2 && cl < 0xFFF8) {
+        for (uint32_t sec = 0; sec < fs->sectors_per_cluster; sec++) {
+            if (fs->sector_read(fs->ctx, fat16_cluster_lba(fs, cl) + sec, sector_buf) < 0)
+                return 0;
+            fat16_dirent_t *dir = (fat16_dirent_t *)(void *)sector_buf;
+            for (int i = 0; i < ppe; i++) {
+                int v = is_valid_entry(&dir[i]);
+                if (v < 0) return 1;
+                if (v == 0 || dir[i].name[0] == '.') continue;
+                return 0;
+            }
+        }
+        cl = fat16_next_cluster(fs, cl);
+    }
+    return 1;
+}
+
+/* Shared by create and mkdir: new entry `name` in the parent of `path`. */
+static int fat16_make_entry(fat16_ctx_t *fs, const char *path, int is_dir)
+{
+    if (!fs->sector_write) return -1;
+    char name83[8], ext83[3];
+    uint16_t parent;
+    if (fat16_split_parent(fs, path, &parent, name83, ext83) < 0) return -1;
+
+    fat16_dirent_t e; uint32_t lba; uint8_t idx;
+    if (fat16_dir_find(fs, parent, name83, ext83, &e, &lba, &idx) == 0)
+        return -1;                                      /* already exists */
+
+    uint16_t cl = fat16_alloc_cluster(fs);
+    if (cl == 0) return -1;                             /* disk full */
+
+    if (is_dir) {
+        /* "." and ".." in the new directory's first sector. */
+        if (fat16_zero_cluster(fs, cl) < 0) goto fail;
+        fat16_dirent_t *d = (fat16_dirent_t *)(void *)data_buf;
+        memset(data_buf, 0, sizeof(data_buf));
+        memset(d[0].name, ' ', 8); memset(d[0].ext, ' ', 3);
+        memset(d[1].name, ' ', 8); memset(d[1].ext, ' ', 3);
+        d[0].name[0] = '.';
+        d[1].name[0] = '.'; d[1].name[1] = '.';
+        d[0].attr = d[1].attr = FAT_ATTR_DIRECTORY;
+        d[0].first_cluster = cl;
+        d[1].first_cluster = parent;
+        if (fs->sector_write(fs->ctx, fat16_cluster_lba(fs, cl), data_buf) < 0)
+            goto fail;
+    }
+
+    if (fat16_dir_alloc_slot(fs, parent, &lba, &idx) < 0) goto fail;
+    if (fat16_put_dirent(fs, lba, idx, name83, ext83,
+                         is_dir ? FAT_ATTR_DIRECTORY : 0x20, cl) < 0)
+        goto fail;
+    return 0;
+fail:
+    fat16_write_fat_entry(fs, cl, 0x0000);              /* roll back */
+    return -1;
+}
+
 /*
  * fat16_create -- create a new empty file at `path` in the root directory.
  *
@@ -689,73 +874,7 @@ static int fat16_write(void *ctx, vfs_node_t *node, uint32_t offset,
  */
 static int fat16_create(void *ctx, const char *path)
 {
-    fat16_ctx_t *fs = (fat16_ctx_t *)ctx;
-    if (!fs->sector_write) return -1;
-
-    char name83[8], ext83[3];
-    if (path_to_83(path, name83, ext83) < 0) return -1;
-
-    uint32_t root_sectors =
-        ((uint32_t)fs->root_entry_count * 32u + 511u) / 512u;
-
-    /* -- Pass 1: check for duplicate name --------------------------------- */
-    for (uint32_t sec = 0; sec < root_sectors; sec++) {
-        if (fs->sector_read(fs->ctx, fs->root_dir_lba + sec, sector_buf) < 0)
-            return -1;
-
-        fat16_dirent_t *dir = (fat16_dirent_t *)(void *)sector_buf;
-        int ppe = 512 / (int)sizeof(fat16_dirent_t);
-
-        for (int i = 0; i < ppe; i++) {
-            uint8_t first = (uint8_t)dir[i].name[0];
-            if (first == 0x00) goto find_free;   /* end of directory */
-            if (first == 0xE5) continue;
-            if (dir[i].attr == FAT_ATTR_LFN) continue;
-            if (dir[i].attr & FAT_ATTR_VOLUME_ID) continue;
-
-            if (memcmp(dir[i].name, name83, 8) == 0 &&
-                memcmp(dir[i].ext,  ext83,  3) == 0)
-                return -1;   /* already exists */
-        }
-    }
-
-find_free: ;
-    /* -- Allocate the first cluster --------------------------------------- */
-    uint16_t first_cluster = fat16_alloc_cluster(fs);
-    if (first_cluster == 0) return -1;   /* disk full */
-
-    /* -- Pass 2: find a free directory entry and write it ----------------- */
-    for (uint32_t sec = 0; sec < root_sectors; sec++) {
-        if (fs->sector_read(fs->ctx, fs->root_dir_lba + sec, sector_buf) < 0)
-            goto create_fail;
-
-        fat16_dirent_t *dir = (fat16_dirent_t *)(void *)sector_buf;
-        int ppe = 512 / (int)sizeof(fat16_dirent_t);
-
-        for (int i = 0; i < ppe; i++) {
-            uint8_t first = (uint8_t)dir[i].name[0];
-            if (first != 0x00 && first != 0xE5) continue;
-
-            /* Found a free slot -- fill it in. */
-            memset(&dir[i], 0, sizeof(fat16_dirent_t));
-            memcpy(dir[i].name, name83, 8);
-            memcpy(dir[i].ext,  ext83,  3);
-            dir[i].attr          = 0x20;           /* archive */
-            dir[i].first_cluster = first_cluster;
-            dir[i].file_size     = 0;
-
-            if (fs->sector_write(fs->ctx, fs->root_dir_lba + sec,
-                                  sector_buf) < 0)
-                goto create_fail;
-
-            return 0;
-        }
-    }
-
-create_fail:
-    /* Rollback the cluster allocation. */
-    fat16_write_fat_entry(fs, first_cluster, 0x0000);
-    return -1;   /* root directory full or I/O error */
+    return fat16_make_entry((fat16_ctx_t *)ctx, path, 0);
 }
 
 /*
@@ -775,52 +894,21 @@ static int fat16_remove(void *ctx, const char *path)
     if (!fs->sector_write) return -1;
 
     char name83[8], ext83[3];
-    if (path_to_83(path, name83, ext83) < 0) return -1;
+    uint16_t parent;
+    if (fat16_split_parent(fs, path, &parent, name83, ext83) < 0) return -1;
 
-    uint32_t root_sectors =
-        ((uint32_t)fs->root_entry_count * 32u + 511u) / 512u;
+    fat16_dirent_t e; uint32_t lba; uint8_t idx;
+    if (fat16_dir_find(fs, parent, name83, ext83, &e, &lba, &idx) < 0) return -1;
 
-    for (uint32_t sec = 0; sec < root_sectors; sec++) {
-        if (fs->sector_read(fs->ctx, fs->root_dir_lba + sec, sector_buf) < 0)
-            return -1;
+    if ((e.attr & FAT_ATTR_DIRECTORY) && e.first_cluster >= 2 &&
+        !fat16_dir_is_empty(fs, e.first_cluster))
+        return -1;                                      /* rmdir of non-empty dir */
 
-        fat16_dirent_t *dir = (fat16_dirent_t *)(void *)sector_buf;
-        int ppe = 512 / (int)sizeof(fat16_dirent_t);
+    fat16_free_chain(fs, e.first_cluster);              /* clobbers sector_buf */
 
-        for (int i = 0; i < ppe; i++) {
-            uint8_t first = (uint8_t)dir[i].name[0];
-            if (first == 0x00) return -1;   /* end of directory */
-            if (first == 0xE5) continue;
-            if (dir[i].attr == FAT_ATTR_LFN) continue;
-            if (dir[i].attr & FAT_ATTR_VOLUME_ID) continue;
-
-            if (memcmp(dir[i].name, name83, 8) != 0 ||
-                memcmp(dir[i].ext,  ext83,  3) != 0)
-                continue;
-
-            /* Found -- free the cluster chain first, then delete the entry. */
-            uint16_t first_cluster = dir[i].first_cluster;
-            fat16_free_chain(fs, first_cluster);   /* uses sector_buf */
-
-            /* Re-read the directory sector (free_chain may have clobbered it
-             * via sector_buf if the FAT and root dir share no sectors, but
-             * reading it again is safe and cheap).                           */
-            if (fs->sector_read(fs->ctx, fs->root_dir_lba + sec,
-                                  sector_buf) < 0)
-                return -1;
-
-            dir = (fat16_dirent_t *)(void *)sector_buf;
-            dir[i].name[0] = (char)0xE5;   /* mark deleted */
-
-            if (fs->sector_write(fs->ctx, fs->root_dir_lba + sec,
-                                  sector_buf) < 0)
-                return -1;
-
-            return 0;
-        }
-    }
-
-    return -1;   /* not found */
+    if (fs->sector_read(fs->ctx, lba, sector_buf) < 0) return -1;
+    ((fat16_dirent_t *)(void *)sector_buf)[idx].name[0] = (char)0xE5;
+    return fs->sector_write(fs->ctx, lba, sector_buf) < 0 ? -1 : 0;
 }
 
 /*
@@ -850,73 +938,14 @@ static int fat16_stat(void *ctx, const char *path, vfs_stat_t *out)
 }
 
 /*
- * fat16_mkdir -- create a new empty directory entry in the root directory.
- *
- * Sets attr = FAT_ATTR_DIRECTORY with first_cluster = 0 (empty dir).
- * Subdirectory content ("." and ".." entries) is omitted for simplicity;
- * the dir entry is visible in ls and stat.
+ * fat16_mkdir -- create a directory (in the root or any subdirectory): one
+ * zeroed cluster holding "." and ".." entries.
  *
  * Returns 0 on success, -1 on duplicate name, disk full, or I/O error.
  */
 static int fat16_mkdir(void *ctx, const char *path)
 {
-    fat16_ctx_t *fs = (fat16_ctx_t *)ctx;
-    if (!fs->sector_write) return -1;
-
-    char name83[8], ext83[3];
-    if (path_to_83(path, name83, ext83) < 0) return -1;
-
-    uint32_t root_sectors =
-        ((uint32_t)fs->root_entry_count * 32u + 511u) / 512u;
-
-    /* Pass 1: check for duplicate name. */
-    for (uint32_t sec = 0; sec < root_sectors; sec++) {
-        if (fs->sector_read(fs->ctx, fs->root_dir_lba + sec, sector_buf) < 0)
-            return -1;
-
-        fat16_dirent_t *dir = (fat16_dirent_t *)(void *)sector_buf;
-        int ppe = 512 / (int)sizeof(fat16_dirent_t);
-
-        for (int i = 0; i < ppe; i++) {
-            uint8_t first = (uint8_t)dir[i].name[0];
-            if (first == 0x00) goto mkdir_find_free;
-            if (first == 0xE5) continue;
-            if (dir[i].attr == FAT_ATTR_LFN) continue;
-            if (dir[i].attr & FAT_ATTR_VOLUME_ID) continue;
-            if (memcmp(dir[i].name, name83, 8) == 0 &&
-                memcmp(dir[i].ext,  ext83,  3) == 0)
-                return -1;   /* already exists */
-        }
-    }
-
-mkdir_find_free:;
-    /* Pass 2: find a free directory slot and write the entry. */
-    for (uint32_t sec = 0; sec < root_sectors; sec++) {
-        if (fs->sector_read(fs->ctx, fs->root_dir_lba + sec, sector_buf) < 0)
-            return -1;
-
-        fat16_dirent_t *dir = (fat16_dirent_t *)(void *)sector_buf;
-        int ppe = 512 / (int)sizeof(fat16_dirent_t);
-
-        for (int i = 0; i < ppe; i++) {
-            uint8_t first = (uint8_t)dir[i].name[0];
-            if (first != 0x00 && first != 0xE5) continue;
-
-            memset(&dir[i], 0, sizeof(fat16_dirent_t));
-            memcpy(dir[i].name, name83, 8);
-            memcpy(dir[i].ext,  ext83,  3);
-            dir[i].attr          = FAT_ATTR_DIRECTORY;
-            dir[i].first_cluster = 0;
-            dir[i].file_size     = 0;
-
-            if (fs->sector_write(fs->ctx, fs->root_dir_lba + sec,
-                                  sector_buf) < 0)
-                return -1;
-
-            return 0;
-        }
-    }
-    return -1;   /* root directory full */
+    return fat16_make_entry((fat16_ctx_t *)ctx, path, 1);
 }
 
 /*
@@ -931,66 +960,23 @@ static int fat16_rename(void *ctx, const char *oldpath, const char *newpath)
     fat16_ctx_t *fs = (fat16_ctx_t *)ctx;
     if (!fs->sector_write) return -1;
 
-    char old83[8], oldext83[3];
-    char new83[8], newext83[3];
-    if (path_to_83(oldpath, old83, oldext83) < 0) return -1;
-    if (path_to_83(newpath, new83, newext83) < 0) return -1;
+    char old83[8], oldext83[3], new83[8], newext83[3];
+    uint16_t op, np;
+    if (fat16_split_parent(fs, oldpath, &op, old83, oldext83) < 0) return -1;
+    if (fat16_split_parent(fs, newpath, &np, new83, newext83) < 0) return -1;
+    if (op != np) return -1;                            /* across directories */
 
-    uint32_t root_sectors =
-        ((uint32_t)fs->root_entry_count * 32u + 511u) / 512u;
+    fat16_dirent_t e; uint32_t lba; uint8_t idx;
+    if (fat16_dir_find(fs, op, new83, newext83, &e, &lba, &idx) == 0)
+        return -1;                                      /* destination exists */
+    if (fat16_dir_find(fs, op, old83, oldext83, &e, &lba, &idx) < 0)
+        return -1;                                      /* source missing */
 
-    /* Pass 1: reject if destination already exists (avoids duplicate entries). */
-    for (uint32_t sec = 0; sec < root_sectors; sec++) {
-        if (fs->sector_read(fs->ctx, fs->root_dir_lba + sec, sector_buf) < 0)
-            return -1;
-        fat16_dirent_t *dir = (fat16_dirent_t *)(void *)sector_buf;
-        int ppe = 512 / (int)sizeof(fat16_dirent_t);
-        for (int i = 0; i < ppe; i++) {
-            uint8_t first = (uint8_t)dir[i].name[0];
-            if (first == 0x00) goto rename_check_done;
-            if (first == 0xE5) continue;
-            if (dir[i].attr == FAT_ATTR_LFN) continue;
-            if (dir[i].attr & FAT_ATTR_VOLUME_ID) continue;
-            if (memcmp(dir[i].name, new83,    8) == 0 &&
-                memcmp(dir[i].ext,  newext83, 3) == 0)
-                return -1;   /* destination already exists */
-        }
-    }
-rename_check_done:
-
-    /* Pass 2: find the old entry and rename it. */
-    for (uint32_t sec = 0; sec < root_sectors; sec++) {
-        if (fs->sector_read(fs->ctx, fs->root_dir_lba + sec, sector_buf) < 0)
-            return -1;
-
-        fat16_dirent_t *dir = (fat16_dirent_t *)(void *)sector_buf;
-        int ppe = 512 / (int)sizeof(fat16_dirent_t);
-        int found = 0;
-
-        for (int i = 0; i < ppe; i++) {
-            uint8_t first = (uint8_t)dir[i].name[0];
-            if (first == 0x00) return -1;   /* end of directory */
-            if (first == 0xE5) continue;
-            if (dir[i].attr == FAT_ATTR_LFN) continue;
-            if (dir[i].attr & FAT_ATTR_VOLUME_ID) continue;
-
-            if (memcmp(dir[i].name, old83, 8) == 0 &&
-                memcmp(dir[i].ext, oldext83, 3) == 0) {
-                memcpy(dir[i].name, new83, 8);
-                memcpy(dir[i].ext, newext83, 3);
-                found = 1;
-                break;
-            }
-        }
-
-        if (found) {
-            if (fs->sector_write(fs->ctx, fs->root_dir_lba + sec,
-                                  sector_buf) < 0)
-                return -1;
-            return 0;
-        }
-    }
-    return -1;   /* not found */
+    if (fs->sector_read(fs->ctx, lba, sector_buf) < 0) return -1;
+    fat16_dirent_t *dir = (fat16_dirent_t *)(void *)sector_buf;
+    memcpy(dir[idx].name, new83, 8);
+    memcpy(dir[idx].ext, newext83, 3);
+    return fs->sector_write(fs->ctx, lba, sector_buf) < 0 ? -1 : 0;
 }
 
 static void fat16_close(void *ctx, vfs_node_t *node)

@@ -43,7 +43,7 @@
 
 /* -- In-memory disk image -------------------------------------------------- */
 
-#define DISK_SECTORS 10
+#define DISK_SECTORS 64   /* the BPB still says 10; test_subdir_writes patches it */
 static uint8_t disk[DISK_SECTORS * 512];
 
 static void build_image(void)
@@ -677,6 +677,91 @@ static void test_subdirs(void)
     ASSERT(fat16_vfs_ops.readdir(&g_fs, "/SUB", 2, &de) != 0, "readdir /SUB end");
 }
 
+/* Gap 6: create / mkdir / remove / rename inside subdirectories must act on
+ * that directory, never create "SUB/NAME" junk entries in the root. */
+static int root_has_slash(void)
+{
+    vfs_dirent_t de;
+    for (uint32_t i = 0; fat16_vfs_ops.readdir(&g_fs, "/", i, &de) == 0; i++)
+        for (const char *c = de.name; *c; c++)
+            if (*c == '/') return 1;
+    return 0;
+}
+
+static int dir_lists(const char *dir, const char *name)
+{
+    vfs_dirent_t de;
+    for (uint32_t i = 0; fat16_vfs_ops.readdir(&g_fs, dir, i, &de) == 0; i++)
+        if (strcmp(de.name, name) == 0) return 1;
+    return 0;
+}
+
+static void test_subdir_writes(void)
+{
+    build_subdir_image();
+    disk[0x13] = 64; disk[0x14] = 0;        /* BPB total sectors: room for many clusters */
+    g_fs.sector_read = mock_sector_read; g_fs.sector_write = mock_sector_write;
+    g_fs.ctx = (void *)0;
+    fat16_mount(&g_fs);
+
+    vfs_node_t node;
+    vfs_stat_t st;
+
+    /* Names FAT forbids are rejected outright (also stops "a/b" in the root). */
+    ASSERT(fat16_vfs_ops.create(&g_fs, "/BAD*NAME") != 0, "wildcard char rejected");
+
+    ASSERT(fat16_vfs_ops.create(&g_fs, "/NOPE/X.TXT") != 0, "create under a missing dir fails");
+    ASSERT(fat16_vfs_ops.create(&g_fs, "/HELLO.TXT/X") != 0, "create under a file fails");
+
+    /* create + write + read back in /SUB */
+    ASSERT_EQ(fat16_vfs_ops.create(&g_fs, "/SUB/NEW.TXT"), 0, "create /SUB/NEW.TXT");
+    ASSERT(fat16_vfs_ops.create(&g_fs, "/SUB/new.txt") != 0, "duplicate in subdir rejected");
+    ASSERT_EQ(fat16_vfs_ops.open(&g_fs, "/SUB/NEW.TXT", &node), 0, "open the new file");
+    ASSERT_EQ(fat16_vfs_ops.write(&g_fs, &node, 0, 3, "abc"), 3, "write it");
+    ASSERT_EQ(fat16_vfs_ops.stat(&g_fs, "/SUB/NEW.TXT", &st), 0, "stat it");
+    ASSERT_EQ(st.size, 3u, "size recorded in the subdir entry");
+    ASSERT(dir_lists("/SUB", "NEW.TXT"), "listed in /SUB");
+    ASSERT(!dir_lists("/", "NEW.TXT"), "not listed in the root");
+    ASSERT(!root_has_slash(), "no junk names in the root");
+    ASSERT(fat16_vfs_ops.open(&g_fs, "/NEW.TXT", &node) != 0, "not reachable from the root");
+
+    /* mkdir with . and .. , then create inside it */
+    ASSERT_EQ(fat16_vfs_ops.mkdir(&g_fs, "/SUB/D2"), 0, "mkdir /SUB/D2");
+    ASSERT_EQ(fat16_vfs_ops.stat(&g_fs, "/SUB/D2", &st), 0, "stat D2");
+    ASSERT_EQ(st.type, (uint8_t)VFS_TYPE_DIR, "D2 is a directory");
+    ASSERT_EQ(fat16_vfs_ops.create(&g_fs, "/SUB/D2/IN.TXT"), 0, "create inside D2");
+    ASSERT(dir_lists("/SUB/D2", "IN.TXT"), "listed in D2");
+    ASSERT(!dir_lists("/SUB/D2", "."), "readdir hides .");
+    ASSERT_EQ(fat16_vfs_ops.mkdir(&g_fs, "/TOP"), 0, "mkdir in the root");
+    ASSERT_EQ(fat16_vfs_ops.create(&g_fs, "/TOP/F.TXT"), 0, "create in a fresh root dir");
+
+    /* rmdir of a non-empty directory is refused; empty one works */
+    ASSERT(fat16_vfs_ops.remove(&g_fs, "/SUB/D2") != 0, "non-empty dir not removed");
+    ASSERT_EQ(fat16_vfs_ops.remove(&g_fs, "/SUB/D2/IN.TXT"), 0, "remove file in D2");
+    ASSERT_EQ(fat16_vfs_ops.remove(&g_fs, "/SUB/D2"), 0, "remove empty D2");
+    ASSERT(!dir_lists("/SUB", "D2"), "D2 gone");
+
+    /* rename inside a directory; across directories is unsupported */
+    ASSERT_EQ(fat16_vfs_ops.rename(&g_fs, "/SUB/NEW.TXT", "/SUB/NEW2.TXT"), 0, "rename in subdir");
+    ASSERT(dir_lists("/SUB", "NEW2.TXT") && !dir_lists("/SUB", "NEW.TXT"), "renamed");
+    ASSERT(fat16_vfs_ops.rename(&g_fs, "/SUB/NEW2.TXT", "/NEW2.TXT") != 0, "rename across dirs refused");
+
+    ASSERT_EQ(fat16_vfs_ops.remove(&g_fs, "/SUB/NEW2.TXT"), 0, "remove in subdir");
+    ASSERT(fat16_vfs_ops.open(&g_fs, "/SUB/NEW2.TXT", &node) != 0, "removed file is gone");
+    ASSERT(!root_has_slash(), "root still clean");
+
+    /* A full subdirectory grows by a cluster (/SUB had 12 free slots). */
+    char path[32];
+    int ok = 1;
+    for (int i = 0; i < 20 && ok; i++) {
+        memcpy(path, "/SUB/F", 6); path[6] = (char)('A' + i); path[7] = 0;
+        ok = fat16_vfs_ops.create(&g_fs, path) == 0;
+    }
+    ASSERT(ok, "20 files fit in /SUB (directory extended)");
+    ASSERT(dir_lists("/SUB", "FT"), "last file listed across the cluster boundary");
+    ASSERT(dir_lists("/SUB", "INNER.TXT"), "old entries intact");
+}
+
 int main(void)
 {
     build_image();
@@ -729,7 +814,8 @@ int main(void)
     RUN_SUITE(test_remove_then_create_reuses_slot);
 
     RUN_SUITE(test_fsinfo);
-    RUN_SUITE(test_subdirs);       /* last: it rewrites the shared disk image */
+    RUN_SUITE(test_subdirs);       /* these rewrite the shared disk image */
+    RUN_SUITE(test_subdir_writes);
 
     TEST_SUMMARY();
 }

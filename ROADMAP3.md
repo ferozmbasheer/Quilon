@@ -263,7 +263,9 @@ GRUB-on-UEFI layouts differ from SeaBIOS, so do it at the same time.
 - No "safe mode" GRUB entry (it needs the 19.3 command-line parser first),
   no `make usb`, no optional `i386-efi` build.
 
-### Gap 6 — FAT16 writes into subdirectories create junk files in the root *(high for 17.x; data corruption)*
+### Gap 6 — ✓ fixed 2026-12-17 — FAT16 writes into subdirectories create junk files in the root *(high for 17.x; data corruption)*
+
+> **Fixed (both steps).** `path_to_83` rejects `/`, control chars and FAT-illegal characters. `create`/`mkdir`/`remove`/`rename` split the path into parent + leaf (`fat16_split_parent`), work in the parent's cluster chain, and extend a full subdirectory by a zeroed cluster (`fat16_dir_alloc_slot`). `mkdir` allocates a cluster with `.`/`..`; `remove` refuses a non-empty directory; rename across directories returns -1. Tests: host `test_subdir_writes` and ktest `test_subdir_writes` (both fail on the old code).
 
 **Bug (found by reading the code).** 17.3 made subdirectories readable
 (`fat16_resolve`), but `fat16_create`, `fat16_remove`, `fat16_mkdir` and

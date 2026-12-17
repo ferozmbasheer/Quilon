@@ -725,6 +725,28 @@ static void test_file_stdio(void)
     fremove("stdiotst");
 }
 
+/* Gap 6: writes under a subdirectory land in that directory, never as a
+ * "DIR/NAME" junk entry in the root. */
+static void test_subdir_writes(void)
+{
+    if (mkdir("ktsub") != 0) { report("subdir writes (skipped: read-only fs)", 1); return; }
+    FILE *f = fopen("ktsub/in.txt", "w");
+    int ok = f != NULL;
+    if (f) { fputs("sub\n", f); fclose(f); }
+    stat_t st;
+    ok = ok && stat("ktsub/in.txt", &st) == 0 && st.st_size == 4;
+    report("subdir: create + write + stat under a directory", ok);
+    report("subdir: the file is not in the root", stat("in.txt", &st) != 0);
+    char line[8];
+    f = fopen("ktsub/in.txt", "r");
+    report("subdir: read back", f && fgets(line, sizeof line, f) && strcmp(line, "sub\n") == 0);
+    if (f) fclose(f);
+    report("subdir: FAT-illegal name refused", fopen("ktsub/a*b.txt", "w") == NULL);
+    report("subdir: non-empty directory not removed", fremove("ktsub") != 0);
+    fremove("ktsub/in.txt");
+    report("subdir: rmdir of the emptied directory", fremove("ktsub") == 0);
+}
+
 /* x87 on the real i386 target + per-process FPU state across context switches
  * (17.0.3).  Parent and child each run a long float loop with a different
  * seed while the timer preempts them; if the kernel did not save/restore the
@@ -810,6 +832,7 @@ int main(int argc, char **argv)
     test_cwd();
     test_setjmp();
     test_file_stdio();
+    test_subdir_writes();
     test_fpu();
     test_exec_args();
 
