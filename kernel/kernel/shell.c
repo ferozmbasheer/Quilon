@@ -982,6 +982,8 @@ static void shell_cmd_fs(void)
         return;
     }
     printf("  filesystem   %s\r\n", fi.type);
+    if (fi.dev[0])
+        printf("  device       %s\r\n", fi.dev);
     printf("  block size   %d bytes\r\n", (int)fi.block_size);
     if (fi.total_blocks)
         printf("  volume       %d blocks (%d KiB)\r\n", (int)fi.total_blocks,

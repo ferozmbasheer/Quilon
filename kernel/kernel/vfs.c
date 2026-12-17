@@ -19,6 +19,7 @@
  * mount model is more than sufficient.
  */
 
+#include <string.h>
 #include <kernel/vfs.h>
 #include <kernel/spinlock.h>
 #ifdef __is_kernel
@@ -204,11 +205,25 @@ static int fd_alloc_locked(void)
     return -1;
 }
 
+static char mounted_dev[VFS_DEVNAME_MAX];
+
+void vfs_set_mount_dev(const char *dev)
+{
+    vfs_lock();
+    int i = 0;
+    if (dev)
+        for (; i < VFS_DEVNAME_MAX - 1 && dev[i]; i++)
+            mounted_dev[i] = dev[i];
+    mounted_dev[i] = '\0';
+    vfs_unlock();
+}
+
 void vfs_mount(const vfs_ops_t *ops, void *ctx)
 {
     vfs_lock();
     mounted_ops = ops;
     mounted_ctx = ctx;
+    mounted_dev[0] = '\0';          /* the new mount's device is not known yet */
     /* Close all open fds when a new filesystem is mounted. */
     for (int i = 0; i < VFS_MAX_FDS; i++)
         fd_table[i].in_use = 0;
@@ -526,7 +541,10 @@ int vfs_fsinfo(vfs_fsinfo_t *out)
     if (!vfs_mounted() || !out) return -1;
     if (!mounted_ops->fsinfo) return -1;
     vfs_lock();
+    memset(out->dev, 0, sizeof out->dev);
     int r = mounted_ops->fsinfo(mounted_ctx, out);
+    memcpy(out->dev, mounted_dev, sizeof out->dev);
+    out->dev[VFS_DEVNAME_MAX - 1] = '\0';
     vfs_unlock();
     return r;
 }

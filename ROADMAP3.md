@@ -246,7 +246,9 @@ Verify with `HWSIM_RES=1920x1080` and a host test of the sizing function. The
 19.7 "copy Multiboot data above 4 MiB" item is also still open. Gap 1 shows
 GRUB-on-UEFI layouts differ from SeaBIOS, so do it at the same time.
 
-### Gap 5 — 19.1 / 19.2 leftovers *(low)*
+### Gap 5 — 19.1 / 19.2 leftovers *(low)* — device field done 2026-12-17
+
+> **Done:** `vfs_fsinfo_t` / `fsinfo_t` gained `dev[8]` (`"ramdisk"`, `"ata0"`, `"ata1"`, `"initrd"`), recorded by the mounter through `vfs_set_mount_dev()` (a new mount clears it) and printed as `device` by `fs` in both shells; host test `test_fsinfo_dev`, ktest `fsinfo reports the backing device`. **Deferred:** the safe-mode GRUB entry (needs the 19.3 command-line parser first), `make usb` and the optional `i386-efi` build — new features rather than fixes.
 
 - `fs` / `SYS_FSINFO` don't report the backing device. Add a `dev[8]` field
   (`"ramdisk"`, `"ata0"`, `"ata1"`, `"initrd"`) to `vfs_fsinfo_t` and the

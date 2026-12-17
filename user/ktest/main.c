@@ -806,6 +806,17 @@ static void test_exec_args(void)
     report("exec passes argc/argv to the child", pid > 0 && code == 42);
 }
 
+/* Gap 5: SYS_FSINFO reports the backing device (shared kernel/libc ABI). */
+static void test_fsinfo_dev(void)
+{
+    fsinfo_t fi;
+    memset(&fi, 0xAA, sizeof fi);
+    int ok = fsinfo(&fi) == 0 && fi.type[0] != 0 && fi.dev[0] != 0 &&
+             (strcmp(fi.dev, "ata0") == 0 || strcmp(fi.dev, "ata1") == 0 ||
+              strcmp(fi.dev, "ramdisk") == 0 || strcmp(fi.dev, "initrd") == 0);
+    report("fsinfo reports the backing device", ok);
+}
+
 /* Gap 7: the loader streams segments from the file; bigelf.elf has loaded data
  * more than 300 KiB into the file (the old loader read at most 256 KiB). */
 static void test_big_elf(void)
@@ -846,6 +857,7 @@ int main(int argc, char **argv)
     test_fpu();
     test_exec_args();
     test_big_elf();
+    test_fsinfo_dev();
 
     if (failures == 0) printf("KTEST: ALL PASS\r\n");
     else               printf("KTEST: %d FAILED\r\n", failures);

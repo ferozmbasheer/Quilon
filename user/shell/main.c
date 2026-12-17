@@ -1068,6 +1068,8 @@ static void cmd_fs(void)
         return;
     }
     printf("  filesystem   %s\r\n", fi.type);
+    if (fi.dev[0])
+        printf("  device       %s\r\n", fi.dev);
     printf("  block size   %u bytes\r\n", fi.block_size);
     if (fi.total_blocks)
         printf("  volume       %u blocks (%u KiB)\r\n", fi.total_blocks,

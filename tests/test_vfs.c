@@ -828,6 +828,30 @@ static void test_per_process_cwd(void)
  * vfs_fsinfo (section 16.2) -- the op is optional, so a driver that does not
  * implement it must make vfs_fsinfo fail rather than return junk.
  */
+static int dev_fsinfo(void *c, vfs_fsinfo_t *o)
+{ (void)c; memset(o, 0, sizeof *o); o->dev[0] = 'X'; /* a driver must not set dev */ return 0; }
+static const vfs_ops_t dev_ops = { .fsinfo = dev_fsinfo };
+
+/* The mount's backing device is reported by vfs_fsinfo, set by the mounter. */
+static void test_fsinfo_dev(void)
+{
+    vfs_fsinfo_t fi;
+    vfs_mount(&dev_ops, (void *)0);
+    ASSERT_EQ(vfs_fsinfo(&fi), 0, "fsinfo works");
+    ASSERT_EQ(fi.dev[0], 0, "dev is empty until the mounter records it");
+    vfs_set_mount_dev("ramdisk");
+    vfs_fsinfo(&fi);
+    ASSERT(strcmp(fi.dev, "ramdisk") == 0, "dev reports the recorded device");
+    vfs_set_mount_dev("a-very-long-device-name");
+    vfs_fsinfo(&fi);
+    ASSERT_EQ((int)strlen(fi.dev), VFS_DEVNAME_MAX - 1, "long names are truncated, NUL-terminated");
+    vfs_set_mount_dev("ata1");
+    vfs_mount(&dev_ops, (void *)0);
+    vfs_fsinfo(&fi);
+    ASSERT_EQ(fi.dev[0], 0, "a new mount clears the device");
+    vfs_mount(&mock_full_ops, (void *)0);   /* re-mount for later suites */
+}
+
 static void test_fsinfo_unsupported(void)
 {
     vfs_mount(&mock_ops, (void *)0);   /* mock_ops has no .fsinfo */
@@ -1135,6 +1159,7 @@ int main(void)
     RUN_SUITE(test_per_process_cwd);
     RUN_SUITE(test_path_normalisation);
     RUN_SUITE(test_fsinfo_unsupported);
+    RUN_SUITE(test_fsinfo_dev);
     RUN_SUITE(test_chdir_to_file_fails);
     RUN_SUITE(test_chdir_to_unknown_path_fails);
     RUN_SUITE(test_getcwd_null_buf);

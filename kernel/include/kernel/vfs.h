@@ -50,6 +50,9 @@ typedef struct {
 /* Longest filesystem name string reported by vfs_fsinfo, including the NUL. */
 #define VFS_FSNAME_MAX  8
 
+/* Longest backing-device name reported by vfs_fsinfo, including the NUL. */
+#define VFS_DEVNAME_MAX 8
+
 /*
  * vfs_fsinfo_t -- which filesystem is mounted and its basic geometry
  * (section 16.2).
@@ -64,6 +67,8 @@ typedef struct {
     uint32_t block_size;            /* bytes per allocation unit            */
     uint32_t total_blocks;          /* volume size in those units, 0 = n/a  */
     uint32_t name_max;              /* longest name readdir can report      */
+    char     dev[VFS_DEVNAME_MAX];  /* backing device: "ramdisk", "ata0",
+                                     * "ata1", "initrd"; "" = not recorded  */
 } vfs_fsinfo_t;
 
 /* -- Types ---------------------------------------------------------------- */
@@ -194,6 +199,11 @@ int vfs_lock_contentions(void);
  * Calling vfs_mount() a second time replaces the previous mount.
  */
 void vfs_mount(const vfs_ops_t *ops, void *ctx);
+
+/* Record which device the current mount lives on (reported by vfs_fsinfo).
+ * Call right after vfs_mount(), which clears it.  Truncated to
+ * VFS_DEVNAME_MAX - 1 characters; NULL clears. */
+void vfs_set_mount_dev(const char *dev);
 
 /* Returns 1 if a filesystem is currently mounted, 0 otherwise. */
 int  vfs_mounted(void);

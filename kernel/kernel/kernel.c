@@ -67,7 +67,8 @@ static ext2_ctx_t  ext2_fs_ctx;
 typedef int (*sector_read_fn)(void *ctx, uint32_t lba, void *buf);
 typedef int (*sector_write_fn)(void *ctx, uint32_t lba, const void *buf);
 
-static const char *mount_blockdev(sector_read_fn rd, sector_write_fn wr, void *ctx)
+static const char *mount_blockdev(sector_read_fn rd, sector_write_fn wr, void *ctx,
+                                  const char *dev)
 {
 	ext2_fs_ctx.sector_read  = rd;
 	ext2_fs_ctx.sector_write = wr;
@@ -75,6 +76,7 @@ static const char *mount_blockdev(sector_read_fn rd, sector_write_fn wr, void *c
 
 	if (ext2_probe(&ext2_fs_ctx) && ext2_mount(&ext2_fs_ctx) == 0) {
 		vfs_mount(&ext2_vfs_ops, &ext2_fs_ctx);
+		vfs_set_mount_dev(dev);
 		return "ext2";
 	}
 
@@ -84,6 +86,7 @@ static const char *mount_blockdev(sector_read_fn rd, sector_write_fn wr, void *c
 
 	if (fat16_mount(&fs_ctx) == 0) {
 		vfs_mount(&fat16_vfs_ops, &fs_ctx);
+		vfs_set_mount_dev(dev);
 		return "FAT16";
 	}
 
@@ -93,7 +96,8 @@ static const char *mount_blockdev(sector_read_fn rd, sector_write_fn wr, void *c
 static const char *mount_disk(int drive)
 {
 	return mount_blockdev(ata_sector_read, ata_sector_write,
-	                      (void *)(uintptr_t)drive);
+	                      (void *)(uintptr_t)drive,
+	                      drive == ATA_MASTER ? "ata0" : "ata1");
 }
 
 /* -- Multiboot modules, identified by their string ------------------------- *
@@ -160,6 +164,7 @@ static boot_initrd_t init_initrd(const multiboot_info_t *mbi)
 		return r;
 	}
 	vfs_mount(&initrd_vfs_ops, &ctx);
+	vfs_set_mount_dev("initrd");
 	r.mounted = 1;
 	r.files   = (int)ctx.file_count;
 
@@ -208,7 +213,7 @@ static int mount_ramroot(const multiboot_info_t *mbi)
 		return 0;
 	ramdisk_init(&ramroot, mod->mod_start, mod->mod_end - mod->mod_start);
 	const char *fs = mount_blockdev(ramdisk_sector_read, ramdisk_sector_write,
-	                                &ramroot);
+	                                &ramroot, "ramdisk");
 	if (!fs) {
 		printf("root: module 'root' (%u KiB) has no recognised filesystem\r\n",
 		       (unsigned)(ramroot.size / 1024));
