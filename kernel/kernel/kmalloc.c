@@ -44,12 +44,11 @@ static inline size_t align_up(size_t n)
 
 /* -- Heap state --------------------------------------------------------------
  *
- * The heap is a contiguous byte range starting at `heap_base` and covering
- * `heap_bytes` bytes.  The linker-defined symbol `kernel_end` gives us the
- * first free byte after the kernel image; we place the heap immediately after.
+ * The heap is a static HEAP_SIZE array in .bss, so it is part of the kernel
+ * image (below `kernel_end`).
  */
 
-extern uint32_t kernel_end;      /* defined in linker.ld */
+static uint8_t heap_area[HEAP_SIZE] __attribute__((aligned(16)));
 
 static block_header_t *heap_head = NULL;   /* first block in the linked list */
 
@@ -57,9 +56,11 @@ static block_header_t *heap_head = NULL;   /* first block in the linked list */
 
 void kmalloc_initialize(void)
 {
-    /* Align the heap start to ALIGN bytes.  `kernel_end` is the first
-     * address past the kernel's bss; it may not be aligned.               */
-    uintptr_t start = ((uintptr_t)&kernel_end + ALIGN - 1u) & ~(ALIGN - 1u);
+    /* The heap is part of the kernel image (.bss), so `kernel_end` already
+     * covers it: GRUB loads Multiboot modules after it and the PMM reserves
+     * it with the rest of the image.  (It used to sit at a fixed 1 MiB range
+     * after kernel_end, which overlapped the root module under UEFI.)      */
+    uintptr_t start = (uintptr_t)heap_area;
     uintptr_t end   = start + HEAP_SIZE;
 
     /* Sanity check: the kernel is mapped into a 4 MiB window at KERNEL_OFFSET

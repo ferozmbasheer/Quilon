@@ -177,6 +177,16 @@ static void test_alloc_free_cycle(void)
               "free count recovers after freeing 64 pages");
 }
 
+static void test_ranges_overlap(void)
+{
+    ASSERT(pmm_ranges_overlap(0x100000, 0x1000, 0x100800, 0x1000), "partial overlap");
+    ASSERT(pmm_ranges_overlap(0x100000, 0x10000, 0x100800, 0x10), "contained");
+    ASSERT(!pmm_ranges_overlap(0x100000, 0x1000, 0x101000, 0x1000), "adjacent is not overlap");
+    ASSERT(!pmm_ranges_overlap(0x200000, 0x1000, 0x100000, 0x1000), "disjoint");
+    ASSERT(!pmm_ranges_overlap(0x100000, 0, 0x100000, 0x1000), "empty range");
+    ASSERT(pmm_ranges_overlap(0xFFFFF000u, 0x1000, 0xFFFFF800u, 0x100), "no 32-bit wrap");
+}
+
 /* ===============================================================
  * main
  * =============================================================== */
@@ -194,5 +204,6 @@ int main(void)
     RUN_SUITE(test_double_free_idempotent);
     RUN_SUITE(test_oom_returns_null);
     RUN_SUITE(test_alloc_free_cycle);
+    RUN_SUITE(test_ranges_overlap);
     TEST_SUMMARY();
 }

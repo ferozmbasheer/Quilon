@@ -11,8 +11,8 @@
  * and a pointer to the next header.  On kfree(), adjacent free blocks are
  * coalesced to keep fragmentation low.
  *
- * The heap lives in the 1 MiB of physical RAM immediately after kernel_end,
- * which is already identity-mapped by paging_initialize().
+ * The heap is a static array in the kernel's .bss (so kernel_end covers it and
+ * no Multiboot module or PMM page can overlap it).
  *
  * Call order: gdt -> idt -> terminal -> pmm -> paging -> kmalloc_initialize.
  */

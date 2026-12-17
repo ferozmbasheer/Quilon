@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <string.h>
+#include <stdio.h>
 
 #include <kernel/pmm.h>
 #include <kernel/multiboot.h>
@@ -7,11 +8,16 @@
 #include <kernel/spinlock.h>
 
 /* -- Bitmap --------------------------------------------------------------- */
-/* One bit per 4 KiB page across the full 32-bit (4 GiB) address space.
- * 4 GiB / 4 KiB = 1 048 576 pages -> bitmap is 128 KiB, stored in .bss.
- * Bit = 1 -> page is used/reserved.  Bit = 0 -> page is free.              */
+/* One bit per 4 KiB page for the first 1 GiB of physical memory.
+ * 1 GiB / 4 KiB = 262 144 pages -> bitmap is 32 KiB, stored in .bss.
+ * Bit = 1 -> page is used/reserved.  Bit = 0 -> page is free.
+ *
+ * The cap is deliberate: the kernel heap and these tables live in .bss, and
+ * the kernel image + the pages the paging code needs must all fit in the
+ * identity-mapped first 4 MiB.  Covering 4 GiB cost ~1 MiB more .bss and
+ * left only ~26 free low pages.  RAM above 1 GiB is simply not used.       */
 
-#define MAX_PAGES   (0x100000u)           /* 4 GiB / 4 KiB               */
+#define MAX_PAGES   (0x40000u)            /* 1 GiB / 4 KiB               */
 #define BITMAP_WORDS (MAX_PAGES / 32u)    /* 32 pages per uint32_t word  */
 
 static uint32_t bitmap[BITMAP_WORDS];
@@ -46,6 +52,8 @@ static inline void page_clear(uint32_t page)
 
 static inline int page_test(uint32_t page)
 {
+    if (page >= MAX_PAGES)
+        return 0;   /* beyond the managed range: not an allocated page */
     return (bitmap[page / 32] >> (page % 32)) & 1u;
 }
 
@@ -127,6 +135,13 @@ void pmm_initialize(void *multiboot_info)
     if (mbi->flags & MULTIBOOT_FLAG_MODS) {
         multiboot_module_t *mods = (multiboot_module_t *)(uintptr_t)mbi->mods_addr;
         for (uint32_t i = 0; i < mbi->mods_count; i++) {
+            if (pmm_ranges_overlap(mods[i].mod_start,
+                                   mods[i].mod_end - mods[i].mod_start,
+                                   (uint32_t)&kernel_start - KERNEL_OFFSET,
+                                   (uint32_t)&kernel_end - (uint32_t)&kernel_start))
+                printf("pmm: ERROR module %u [0x%x,0x%x) overlaps the kernel image\r\n",
+                       (unsigned)i, (unsigned)mods[i].mod_start,
+                       (unsigned)mods[i].mod_end);
             pmm_reserve_range(mods[i].mod_start,
                               mods[i].mod_end - mods[i].mod_start);
         }
@@ -226,7 +241,7 @@ void pmm_ref_page(void *addr)
 uint8_t pmm_page_refcount(void *addr)
 {
     uint32_t page = (uint32_t)(uintptr_t)addr / PAGE_SIZE;
-    return refcount[page];
+    return page < MAX_PAGES ? refcount[page] : 0;
 }
 
 uint32_t pmm_free_page_count(void)

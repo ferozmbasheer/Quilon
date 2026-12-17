@@ -7,6 +7,17 @@
 #define PAGE_SIZE 4096
 #endif
 
+/* True if [a, a+alen) and [b, b+blen) share at least one byte.  Empty ranges
+ * overlap nothing.  Used to detect Multiboot modules loaded on top of the
+ * kernel image (heap/bss included). */
+static inline int pmm_ranges_overlap(uint32_t a, uint32_t alen,
+                                     uint32_t b, uint32_t blen)
+{
+    if (alen == 0 || blen == 0)
+        return 0;
+    return (uint64_t)a < (uint64_t)b + blen && (uint64_t)b < (uint64_t)a + alen;
+}
+
 /* Call once from kernel_main after terminal_initialize so errors are visible. */
 void     pmm_initialize(void *multiboot_info);
 

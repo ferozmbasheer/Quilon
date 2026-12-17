@@ -154,7 +154,9 @@ without re-deriving the context. The usual rules apply: kernel fixes need a
 and `./iso.sh`/`./live_iso.sh` (not just `make disk`) before booting a kernel
 change. When a gap is fixed, mark it ✓ here and in the section it belongs to.*
 
-### Gap 1 — UEFI live boot: the kernel heap overlaps the root module *(high; blocks 19.x)*
+### Gap 1 — ✓ fixed 2026-12-17 — UEFI live boot: the kernel heap overlaps the root module *(high; blocks 19.x)*
+
+> **Fixed:** the heap is now a static `.bss` array in `kmalloc.c` (so `kernel_end` covers it and the PMM reserves it); the PMM bitmap/refcount are capped at 1 GiB to keep ~320 free pages in the identity-mapped 4 MiB (`kernel_end` = 0x2c1b16); `pmm_initialize` prints an error if a module overlaps the kernel image (`pmm_ranges_overlap`, host-tested). Under OVMF the serial log now shows `SHELL.ELF ready`. No in-OS ktest: the overlap only occurs under UEFI, so `make hwsimtest` (gap 3) is the regression test.
 
 **Symptom.** `make hwsim` (q35 + OVMF) prints
 `[elf] segment 0 extends past end of file` → `init: SHELL.ELF not found, using
