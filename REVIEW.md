@@ -75,7 +75,7 @@ wakes the parent. *Tests:* `test_process`, `ktest` "graphics surface released
 after the owner crashed" (uses a different pid than the crasher, since pids are
 slot numbers and reuse would mask the bug).
 
-### E. fd and process-slot leaks — *partly fixed*
+### E. fd and process-slot leaks — *fixed*
 
 - The fd table is global (32 slots). Exit closes only the stdin/stdout pipe
   overrides; any other file a process leaves open is leaked forever. Any
@@ -97,9 +97,10 @@ slot numbers and reuse would mask the bug).
 - *Tests:* `test_process`, `ktest` orphan + shell-EOF checks, `make wmtest`
   (open/close a terminal 3x; on the old code no shell ever exited).
 
-**Still open:** fds other than the stdin/stdout overrides are not closed on
-exit, and any process can use another's fd number — needs per-fd ownership or
-per-process fd tables (see Architecture).
+**Fixed (2026-12, ROADMAP3 17.0.2):** per-process fd tables (`process_t.fdmap`)
+over a refcounted global open-file table. Exit closes every fd the process
+holds, and a process can only use its own fd numbers. Still global: the
+32-slot open-file table itself.
 
 ### H. Every exec'd process could read and write kernel memory — *fixed*
 
@@ -282,6 +283,7 @@ are covered by new headless in-OS checks:
 A + B first (Section 17 ports will hit them immediately), then C + D as one
 `process_exit` change, then F, then E, then G and polish.
 
-Done: A, B, C, D, F, G (guard), H, I, J, the process half of E, and three
-of the polish items. Still open: the fd half of E (per-process fd ownership),
-the Architecture items, boot-demo gating, and the network-stack note.
+Done: A–J (G as a guard) and three of the polish items. Still open:
+precise per-site errnos, retiring the dual shell, boot-demo gating, and the
+network-stack note. Newer gaps (2026-12-17) are tracked in ROADMAP3
+"Open Gaps".

@@ -72,22 +72,24 @@ bare `make disk` runs a stale kernel — this wasted real debugging time.
 
 Current status and plan: [ROADMAP3.md](ROADMAP3.md). **Section 17 is done: libc + FPU (17.0.3), Lua (17.1), ed (17.2), TinyCC self-hosting (17.3)**; **done through Section 16**
 (graphical desktop stable; BSD sockets + DNS + wget; ATA Bus Master DMA; ext2
-read-only, booting off an ext2 disk); next is Section 17 (porting Lua, a text
-editor, TinyCC), starting with the new 17.0 prerequisites (17.0.1 keyboard + Ctrl-C is done)
-and interleaved with Section 18 (desktop polish; 18.1 idle, damage-driven WM loop,
+read-only, booting off an ext2 disk) and Section 18 (desktop polish; 18.1 idle, damage-driven WM loop,
 18.2 richer input events, 18.3 window operations, 18.4 taskbar (Apps menu,
 window list, RTC tray clock) and 18.5 widget kit + app upgrades (scrollbars,
 Files path bar / open .elf in a Terminal, terminal scrollback + scrollbar, a
 demo wallpaper on both disks -- `WALLPAPER=file.bmp|none` overrides) are
-done -- Section 18 is complete; next is the rest of 17.0). Section 19 (added
+done). Section 19 (added
 2026-12) covers booting real laptops from a Ventoy USB: hybrid BIOS/UEFI ISO,
-ramdisk root, `make hwsim`, ACPI lite, klog/panic screen; independent of 17. The WM was reworked from CLONE_VM threads to a
+ramdisk root, `make hwsim`, ACPI lite, klog/panic screen; independent of 17.
+19.1/19.2/19.4 are partly done (the live ISO boots under BIOS, **not yet UEFI**).
+**Next:** the prioritised fix list in ROADMAP3 "Open Gaps (review 2026-12-17)"
+-- start with gap 1 (kernel heap overlaps the root module under UEFI) -- then
+the rest of 17.0 (writable root / ext2 write, precise errnos). The WM was reworked from CLONE_VM threads to a
 **single-threaded event loop** (apps = callbacks) — see `resume.md` and the
 "WM architecture" / "thread concurrency" project memories.
 
 A pre-§17 stability review is tracked in [REVIEW.md](REVIEW.md) (items A–J
-fixed -- J was `context_switch` not saving EFLAGS; per-process fd tables/cwd,
-errno and a few others still open). Keep its
+fixed -- J was `context_switch` not saving EFLAGS; precise errnos and a few
+polish items still open). Keep its
 statuses current when touching those areas, and add a `user/ktest` check
 (shown to fail without the fix) for any new kernel bug fix.
 

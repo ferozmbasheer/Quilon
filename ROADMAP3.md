@@ -74,6 +74,9 @@ build) real programs inside Quilon.
     - 19.7 Hardware Fixes and Input Fallbacks
     - 19.8 Test Procedure on the Laptop
 
+[Open Gaps (review 2026-12-17)](#open-gaps-review-2026-12-17): fix list for 17.2/17.3/19.x,
+starting with the UEFI live-boot failure.
+
 **Order of work (2026-11):** 17.0.1 (keyboard, ✓ done) first — it unblocks typing
 code, Ctrl-C, and arrow keys for both the ports and the desktop. Then
 Section 18 (desktop polish; 18.1 – 18.5 ✓ done), then the rest of 17.0, then 17.1 → 17.3.
@@ -133,6 +136,202 @@ the new 17.0 prerequisites — interleaved with Section 18, desktop polish.)*
 | Widget kit + apps (18.5) | `user/wm/widgets.{h,c}`, `user/filebr/`, `user/textview/`, `user/gterm/gterm.h`, `user/wm/bmp.h` | ✓ Complete — scrollbar / list / text input; Files path bar + open `.elf` in a Terminal; terminal scrollback; optional `/desktop.bmp` wallpaper |
 | Power off | `arch/i386/power.c`, `SYS_POWEROFF` (60), `user/wm/power_app.c` | ✓ `poweroff` in both shells + a taskbar Power button with a confirm dialog (emulator PM ports; no ACPI table parsing yet) |
 | In-OS regression tests | `user/ktest/`, `tools/qemu_type.py`, `tools/smoke_test.sh` | ✓ `make ktest` (29 checks) + `wmtest` (desktop) + `kbdtest` (keyboard) + `termtest` + `powertest` + `eventtest` |
+| Lua (17.1) | `user/lua/` | ✓ Complete — `make luatest`; `lua.elf` is already over the 256 KB loader limit on disk (gap 7) |
+| ed (17.2) | `user/ed/main.c` | ✓ Usable — `make edtest`; `wq`, `g`/`v`/`u`, Ctrl-C missing (gap 8) |
+| TinyCC (17.3) | `user/tcc/`, `user/cc/`, `fat16.c` (subdir reads) | ✓ Complete — `make tcctest`; FAT16 subdirectory *writes* are broken (gap 6) |
+| Live ISO + ramdisk root (19.1/19.2) | `live_iso.sh`, `ramdisk.c`, `kernel.c` | ⚠ Boots under BIOS (`RAMROOT=1` smoke); **fails under UEFI** (gap 1) |
+| Laptop simulation (19.4) | `hwsim.sh`, `make hwsim` | ⚠ Runs, but shows the UEFI failure (gaps 1–3); no `hwsimtest` |
+
+---
+
+## Open Gaps (review 2026-12-17)
+
+*A review of the last four commits (17.2 ed, 17.3 TinyCC, 19.1/19.2 live ISO, 19.4
+hwsim) found these gaps. They are ordered by priority. Each one has the evidence,
+a proposed fix, and how to verify it, so another agent can pick it up
+without re-deriving the context. The usual rules apply: kernel fixes need a
+`user/ktest` check shown to fail without the fix, `make test` on every change,
+and `./iso.sh`/`./live_iso.sh` (not just `make disk`) before booting a kernel
+change. When a gap is fixed, mark it ✓ here and in the section it belongs to.*
+
+### Gap 1 — UEFI live boot: the kernel heap overlaps the root module *(high; blocks 19.x)*
+
+**Symptom.** `make hwsim` (q35 + OVMF) prints
+`[elf] segment 0 extends past end of file` → `init: SHELL.ELF not found, using
+the kernel shell`. The same `quilon-live.iso` under SeaBIOS
+(`RAMROOT=1 ./tools/smoke_test.sh`) reaches the ring-3 shell. So the 19.4
+status note's "reaches the shell" was the kernel fallback shell, seen only on
+the serial log.
+
+**Root cause (confirmed with temporary debug prints).** Under OVMF, GRUB puts
+the `root` module at physical `0x29c000–0x69c000`, immediately after the kernel
+image (`kernel_end` = phys `0x298b16`). `kmalloc_initialize()`
+(`kernel/kernel/kmalloc.c`) places a fixed 1 MiB heap at `kernel_end`, so the
+heap covers phys `0x298b20–0x398b20`, which overlaps the first ~1 MiB of the
+ramdisk (the FAT16 boot sector, FATs and root directory). The first big
+`kmalloc` (the ELF loader's 256 KB buffer) overwrites the FAT. Reading
+SHELL.ELF then stops after 16 896 bytes because the cluster chain ends early,
+not because of a ramdisk I/O error. The initrd module (which holds the
+zero-copy PSF font) is probably at risk the same way, under both firmwares.
+
+**Related latent bug.** `pmm_initialize()` reserves only `[kernel_start,
+kernel_end)` and the modules, **not the heap**. `pmm_alloc_page()` is
+first-fit from page 0, so once the free pages below 1 MiB run out, page
+directories and page tables can be handed out from inside the kmalloc heap.
+
+**Proposed fix.**
+1. Make the heap part of the kernel image: `static uint8_t heap_area[HEAP_SIZE]
+   __attribute__((aligned(16)));` in `kmalloc.c`, in `.bss`. Then `kernel_end`
+   covers it, GRUB loads modules after it (GRUB honours the ELF's bss size),
+   and the PMM's existing kernel-image reservation covers it too. Check that
+   `kernel_end` stays below the 4 MiB window (currently ~0x399000 after the
+   change, so it is tight). If it doesn't fit, move the 1 MiB
+   `refcount[MAX_PAGES]` array in `pmm.c` out of `.bss`, or shrink it.
+2. Defence in depth: at boot, after `pmm_initialize`, check that no Multiboot
+   module overlaps `[kernel_start, kernel_end)`. If one does, print a clear
+   error on screen instead of corrupting it silently. Put the range-overlap
+   helper in a pure function with a host test.
+
+**Verify.** `make hwsim` reaches `Type 'help' for a list of commands.` (needs
+gap 2 to see it on screen, or the serial-log run below). Also check
+`RAMROOT=1 ./tools/smoke_test.sh`, `make ktest`, `make smoke`, `make test`.
+Add a ktest that allocates and frees many processes, then checks the heap's
+integrity (the `kmalloc` magic words), so the PMM/heap overlap is caught.
+Without the fix, that check should fail once low memory is used up.
+
+Debug recipe (serial log under UEFI):
+`qemu-system-x86_64 -machine q35 -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd
+-cdrom quilon-live.iso -boot d -nic none -device VGA -display none -serial file:serial.log`
+
+### Gap 2 — Under UEFI nothing after the boot banner reaches the screen *(high)*
+
+**Symptom.** In hwsim screendumps taken at 25 s and 60 s (identical), the
+screen stops at `Kernel self-checks: type 'demo'...`. The `init:` line and the
+`quilon>` prompt appear only on serial.
+
+**Likely cause (not yet confirmed).** The screen is flushed only from
+`pit_tick()` (`kernel/arch/i386/pit.c:58`, 100 Hz). The one flush in
+`kernel_main` happens before `launch_user_shell()`. So no timer interrupts
+under q35/OVMF would explain it. That would also mean no preemption and no
+`sleep`: the IOAPIC/8259 routing of IRQ0 may differ on q35 (on q35 the PIT
+can be wired to IOAPIC pin 2 instead of pin 0, via an interrupt source
+override).
+
+**Proposed fix.** First measure: print the tick counter a few seconds after
+boot (serial run above). If it stays at 0, route IRQ0 correctly. The proper
+source of the override is the MADT (19.5), so as a stopgap try the IOAPIC
+pin-2 override when running on q35. Separately, have the kernel shell flush
+the screen after each line it prints, so the fallback shell is still visible
+if timers ever fail.
+
+**Verify.** hwsim screendump shows the prompt; `make kbdtest` and `make smoke` still pass.
+
+### Gap 3 — `make hwsimtest` and the rest of 19.4 *(medium)*
+
+- Add `make hwsimtest`: run `hwsim.sh` headless with `-serial file:` added
+  for the test only. The kernel already logs to serial, and an extra UART
+  doesn't change the "laptop-like" firmware path. Require the ring-3 banner
+  and `root: ... on ramdisk`. That would have caught gaps 1 and 2.
+- Investigate the mode: GRUB was asked for `1024x768x32,800x600x32,auto` but
+  the kernel got `800x600x24`. Either fix the gfxmode request (check
+  `videoinfo` in the GRUB shell under OVMF), or make sure the kernel and the
+  WM handle 24 bpp and `pitch` (see 19.7). Run `startx` under hwsim to see
+  whether the desktop renders at 24 bpp.
+- Not yet done: the `HWSIM_RES=1920x1080` run (it will hit the shadow-buffer
+  overflow in gap 4), USB-only input, and Ventoy in QEMU.
+
+### Gap 4 — Shadow buffer overflow for framebuffers over 4 MiB *(medium; listed as "first slice" in the order of work but not done)*
+
+`vbe.c` caps `shadow_pages` at `SHADOW_MAX_PAGES` (1024) but still runs
+`memset(shadow_buf, 0, bytes)` over the full size (`vbe.c:464`), so writes
+past the mapping at 1920×1080×32. Fix as written in 19.7: size the shadow
+from `bytes`, refuse modes over 16 MiB, and clamp every use of the size.
+Verify with `HWSIM_RES=1920x1080` and a host test of the sizing function. The
+19.7 "copy Multiboot data above 4 MiB" item is also still open. Gap 1 shows
+GRUB-on-UEFI layouts differ from SeaBIOS, so do it at the same time.
+
+### Gap 5 — 19.1 / 19.2 leftovers *(low)*
+
+- `fs` / `SYS_FSINFO` don't report the backing device. Add a `dev[8]` field
+  (`"ramdisk"`, `"ata0"`, `"ata1"`, `"initrd"`) to `vfs_fsinfo_t` and the
+  matching user-libc struct (they are a shared ABI), and print it in `fs` in
+  **both** shells.
+- No "safe mode" GRUB entry (it needs the 19.3 command-line parser first),
+  no `make usb`, no optional `i386-efi` build.
+
+### Gap 6 — FAT16 writes into subdirectories create junk files in the root *(high for 17.x; data corruption)*
+
+**Bug (found by reading the code).** 17.3 made subdirectories readable
+(`fat16_resolve`), but `fat16_create`, `fat16_remove`, `fat16_mkdir` and
+`fat16_rename` still call `path_to_83()` on the whole normalised path, and
+`path_to_83` does not reject `/`. Creating `/tcc/foo.c` (for example `cd /tcc`
+then `exec ed.elf foo.c` and `w`) makes a **root** entry named `TCC/FOO.C`.
+Then `open("/tcc/foo.c")` fails, and the root directory has an entry no tool
+can name.
+
+**Proposed fix, in two steps.**
+1. Immediately: make `path_to_83` reject `/` and the other characters FAT
+   doesn't allow (`" * + , : ; < = > ? [ \ ] |`, control characters).
+   Writes under a subdirectory then fail cleanly with -1.
+2. Then do it properly. Split the path into parent and leaf, and resolve the
+   parent with `fat16_resolve` to get its cluster (0 = root). Generalise the
+   free-slot search and the dirent update to walk a cluster chain like
+   `fat16_dir_find` does, extending a full directory by one zeroed cluster.
+   `fat16_mkdir` should allocate a cluster and write `.` and `..` entries
+   instead of leaving `first_cluster = 0`. `rename` across directories can
+   stay unsupported (return -1).
+
+**Verify.** Host `tests/test_fat16.c`: create, write, read back, stat and
+remove `/SUB/NEW.TXT`; mkdir `/SUB/D2` and create inside it; check that the
+root listing has no names containing `/`. Add a ktest of the same thing.
+`make edtest` with `cd tcc` first.
+
+### Gap 7 — ELF loader reads at most 256 KB, and lua.elf is 285 KB *(medium)*
+
+`elf.c` reads at most `ELF_MAX_SIZE` (256 KB) of the file into one `kmalloc`
+buffer. `lua.elf` is 285 KB on disk and works only because its loaded
+segments end at ~236 KB; the rest is symbols and section headers. A slightly
+bigger Lua, or any bigger TinyCC-built program, fails with "segment extends
+past end of file". The 256 KB buffer is also a quarter of the 1 MiB kernel
+heap.
+
+**Proposed fix.** Quick win: strip the ELFs placed on the disk images
+(`i686-elf-strip` in `user/Makefile` before `make_disk.py`). Real fix: load
+by program header. Read the ELF header and phdrs, then `vfs_lseek` +
+`vfs_read` each `PT_LOAD` segment's file bytes straight into its pages
+(through `kmap`) in page-sized chunks. That removes both the size limit and
+the large heap allocation. Both `elf_load` and `elf_load_into_args`
+duplicate the slurp loop, so merge them.
+
+**Verify.** A host test with a synthetic ELF whose segment lies beyond 256
+KB; `make luatest`, `make tcctest`, `make ktest`.
+
+### Gap 8 — ed gaps *(low)*
+
+- `wq` writes a file named `q` and doesn't quit (`w` takes the rest of the
+  line as a filename). Treat a filename of exactly `q` after `w` as `w` then
+  `q`, as GNU ed does.
+- Ctrl-C kills ed and loses the buffer. Have ed call `signal(SIGINT,
+  SIG_IGN)`. Per 17.0.1, an ignored SIGINT then reaches the program as byte
+  0x03, so treat a 0x03 in an input line as "interrupt": abandon the
+  command, leave text-input mode, and print `?`.
+- Missing POSIX commands: `g/re/cmd` and `v/re/cmd` (mark the lines, then run
+  the command on each), `u` (single-level undo: snapshot the line-pointer
+  array plus `cur`/`dirty` before each change), `k`x / `'x` marks, `!cmd`
+  (could use `exec`), and `z`.
+- Lines longer than 1023 bytes are silently split by `fgets`. Use a growing
+  buffer instead.
+
+**Verify.** Add cases to `tests/ed_test.sh` (`wq`, `g/x/d`, `u`, `v/x/p`);
+`make edtest`.
+
+### Gap 9 — Documentation drift *(low)* — ✓ fixed 2026-12-17
+
+- REVIEW.md item E still says "fds other than the stdin/stdout overrides are
+  not closed on exit". Per-process fd tables (17.0.2) fixed that; mark E fixed.
+- The roadmap paragraph in CLAUDE.md still says "next is Section 17 ...
+  starting with the 17.0 prerequisites". Update it to: 17.1–17.3 done; next
+  is the writable root (ext2 write), precise errnos, and Section 19 gaps 1–4.
 
 ---
 
@@ -1703,6 +1902,7 @@ not support. Each stub either returns an error code or is a no-op.
 > and `&` in replacements). It is plain stdio C, so `make test` also builds and
 > drives it on the host (`tests/ed_test.sh`), and `make edtest` edits and saves
 > a file inside the VM. A full-screen `vi`-style editor is still open.
+> Gaps (2026-12-17): `wq`, Ctrl-C, `g`/`v`/`u` -- see Open Gaps, gap 8.
 
 **Why it matters:** A text editor running inside Quilon closes the loop: you can
 write and edit files without leaving the OS. It also provides a real-world test
@@ -1745,6 +1945,8 @@ buffering it.
 > `make_disk.py` `DEST=SRC` directory trees. Not done: `tcc -run` (needs tcc to
 > share the host libc's symbols), ext2 install (case-sensitive names), and the
 > `ELF_MAX_SIZE` (256 KB) loader limit is the next wall for bigger programs.
+> Gaps (2026-12-17): subdirectory *writes* corrupt the root (gap 6); `lua.elf`
+> is already past the loader limit on disk (gap 7).
 
 **Why it matters:** A self-hosting OS — one that can compile its own programs
 inside itself — is the classic milestone for a hobby OS project. Even a partial
@@ -2144,6 +2346,13 @@ issues found that way, then on the real machine.
 
 ### 19.1 Building a Ventoy-Friendly Hybrid ISO
 
+> **Status (2026-12-17): partly done.** `live_iso.sh` builds `quilon-live.iso`
+> (hybrid; warns when the `i386-pc`/`x86_64-efi` GRUB platforms are missing),
+> and its `grub.cfg` sets `all_video`, `gfxmode` and `gfxpayload=keep`. Modules
+> are found by their string. BUILD.md already lists `xorriso`/`mtools`. Not done: the
+> safe-mode menu entry (needs 19.3), `make usb`, `i386-efi`. It boots under BIOS
+> but **not yet under UEFI** (Open Gaps, gaps 1–2).
+
 Ventoy, in its default "normal" mode, boots an ISO through the ISO's own
 bootloader: El Torito under legacy BIOS, `EFI/BOOT/BOOTX64.EFI` under UEFI.
 `grub-mkrescue` already produces a hybrid ISO. It contains a UEFI loader only
@@ -2177,6 +2386,13 @@ alongside `i386-pc` (`grub-pc-bin`).
   marker) and runs `sync`. **Never write to the raw block device.**
 
 ### 19.2 A Live Root Filesystem: Ramdisk from a Multiboot Module
+
+> **Status (2026-12-17): mostly done.** `kernel/kernel/ramdisk.c` (via `kmap`,
+> host-tested in `tests/test_ramdisk.c`). The `root` module is mounted before
+> ATA, and the machine's disks are left alone when it is present.
+> `RAMROOT=1 ./tools/smoke_test.sh` boots with no `-drive`. Open: `fs`/`SYS_FSINFO`
+> don't report the backing device (gap 5). Under UEFI the module is overwritten
+> by the kernel heap (gap 1).
 
 A disk driver for every laptop isn't practical. Instead, have GRUB load the
 whole userspace image into RAM: GRUB reads files from the ISO with firmware
@@ -2226,7 +2442,7 @@ disk services, so this works whatever the storage hardware is.
 
 ### 19.4 Imitating a Laptop in QEMU First
 
-> **Status (2026-12-12):** `make hwsim` / `hwsim.sh` done (q35 + OVMF via `qemu-system-x86_64`, since the 64-bit OVMF.fd needs it; `HWSIM_HEADLESS=1 HWSIM_SHOT=f.ppm` screendumps). Verified: UEFI boot reaches the shell with `root: FAT16 on ramdisk`, 0 ATA drives, 800x600 GOP framebuffer. Confirmed finding: OVMF has no MP table ("assuming 1 CPU") -> 19.5 MADT is needed. `hwsimtest`, USB input and Ventoy modes not done.
+> **Status (2026-12-12, corrected 2026-12-17):** `make hwsim` / `hwsim.sh` done (q35 + OVMF via `qemu-system-x86_64`, since the 64-bit OVMF.fd needs it; `HWSIM_HEADLESS=1 HWSIM_SHOT=f.ppm` screendumps). Under UEFI the kernel mounts `root: FAT16 on ramdisk`, finds 0 ATA drives and an 800x600 GOP framebuffer (24 bpp, although 32 was requested). **But it does not reach the ring-3 shell:** loading SHELL.ELF fails because the kernel heap overlaps the root module (Open Gaps, gap 1), and the fallback kernel shell's prompt never reaches the screen (gap 2). Confirmed finding: OVMF has no MP table ("assuming 1 CPU") -> 19.5 MADT is needed. `hwsimtest`, USB input, 1920x1080 and Ventoy modes not done (gaps 3, 4).
 
 Every hardware session costs a reboot cycle and a phone photo of the screen, so
 reproduce the laptop's environment in QEMU first:
