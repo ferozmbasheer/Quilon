@@ -22,6 +22,8 @@ make powertest # headless: shell `poweroff` and the desktop Power button stop QE
 make tcctest  # headless 17.3: cc.elf (TinyCC) compiles TCCTEST.C inside the OS, then runs it
 make edtest   # headless 17.2: ed.elf edits + saves a file, then the shell cats it
 make luatest  # headless 17.1: lua.elf runs user/lua/test.lua inside the OS
+make hwsimtest # headless UEFI boot of the live ISO on the hwsim machine (q35 + OVMF, no IDE/NIC);
+              #   needs the ring-3 banner and a 32 bpp framebuffer
 make appstest # headless 18.5: Files opens a .txt in Textview and runs an .elf
               #   in a Terminal (which closes on a key after the program exits)
 make disk     # rebuild the FAT16 disk.img
@@ -81,9 +83,11 @@ done). Section 19 (added
 2026-12) covers booting real laptops from a Ventoy USB: hybrid BIOS/UEFI ISO,
 ramdisk root, `make hwsim`, ACPI lite, klog/panic screen; independent of 17.
 19.1/19.2/19.4 are partly done (the live ISO boots under BIOS, **not yet UEFI**).
-**Next:** the prioritised fix list in ROADMAP3 "Open Gaps (review 2026-12-17)"
--- start with gap 1 (kernel heap overlaps the root module under UEFI) -- then
-the rest of 17.0 (writable root / ext2 write, precise errnos). The WM was reworked from CLONE_VM threads to a
+**Next:** all eight "Open Gaps (review 2026-12-17)" in ROADMAP3 are fixed (the live ISO
+now boots to the desktop under UEFI; gap 5's safe-mode entry / `make usb` / `i386-efi`
+and gap 3's 24 bpp libgfx, USB-only input and Ventoy runs are left). Then the rest of
+17.0 (writable root / ext2 write, precise errnos) and Section 19 (19.3 command line,
+19.5 ACPI/MADT). The WM was reworked from CLONE_VM threads to a
 **single-threaded event loop** (apps = callbacks) — see `resume.md` and the
 "WM architecture" / "thread concurrency" project memories.
 
