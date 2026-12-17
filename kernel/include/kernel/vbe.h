@@ -42,6 +42,11 @@
  */
 #define VBE_SHADOW_VBASE 0xC0500000u
 
+/* VBE_FB_VBASE -- kernel virtual base the hardware framebuffer is mapped at
+ * (PD[896]..).  Always in the kernel half so every address space shares it,
+ * whatever physical address the firmware chose. */
+#define VBE_FB_VBASE     0xE0000000u
+
 /* -- Framebuffer geometry ------------------------------------------------ */
 
 typedef struct {

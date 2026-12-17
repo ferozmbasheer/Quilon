@@ -49,6 +49,13 @@ int  vbe_graphics_mode(void)       { return vbe_gfx_mode ? 1 : 0; }
  */
 static uint8_t *shadow_buf = NULL;
 
+/* Kernel virtual address of the hardware framebuffer (VBE_FB_VBASE + the
+ * page offset of vbe.addr).  It must be in the kernel half: a framebuffer
+ * identity-mapped at its physical address (UEFI GOP puts it at 0x80000000,
+ * a user-half PDE that process page directories do not share) faults in
+ * vbe_flush() as soon as a user process's CR3 is loaded. */
+static uint8_t *fb_virt = NULL;
+
 /* Physical page addresses of the shadow buffer (for SYS_GFX_MAP). */
 #define SHADOW_MAX_PAGES 1024u  /* covers up to 4 MiB shadow buffer */
 static uint32_t shadow_phys[SHADOW_MAX_PAGES];
@@ -136,7 +143,7 @@ static inline uint8_t *fb_ptr(uint32_t x, uint32_t y)
 {
     uint8_t *base = shadow_buf
         ? shadow_buf
-        : (uint8_t *)(uintptr_t)(uint32_t)vbe.addr;
+        : fb_virt;
     return base + vbe_pixel_offset(x, y, vbe.pitch, vbe.bpp >> 3u);
 }
 
@@ -235,7 +242,7 @@ static void vbe_scroll_up(void)
 {
     uint8_t *fb = shadow_buf
         ? shadow_buf
-        : (uint8_t *)(uintptr_t)(uint32_t)vbe.addr;
+        : fb_virt;
     uint32_t fh    = cur_font_h();
     uint32_t row_b = vbe.pitch * fh;    /* bytes per text row */
     uint32_t total = row_b * (term_rows - 1u);
@@ -388,7 +395,7 @@ void vbe_flush(void)
     if (dirty_y_min >= dirty_y_max) return;
     uint32_t off  = dirty_y_min * vbe.pitch;
     uint32_t size = (dirty_y_max - dirty_y_min) * vbe.pitch;
-    memcpy((uint8_t *)(uintptr_t)(uint32_t)vbe.addr + off,
+    memcpy(fb_virt + off,
            shadow_buf + off, size);
     dirty_y_min = 0xFFFFFFFFu;
     dirty_y_max = 0u;
@@ -428,11 +435,12 @@ bool vbe_init(const vbe_info_t *info)
      */
     uint32_t phys  = (uint32_t)info->addr;
     uint32_t bytes = info->pitch * info->height;
-    uint32_t pages = (bytes + (PAGE_SIZE - 1u)) / PAGE_SIZE;
-    for (uint32_t i = 0; i < pages; i++) {
-        uint32_t pa = phys + i * PAGE_SIZE;
-        paging_map_page_alloc(pa, pa, PAGE_PRESENT | PAGE_WRITABLE);
-    }
+    uint32_t pa0 = phys & ~(PAGE_SIZE - 1u);
+    uint32_t pages_n = ((phys & (PAGE_SIZE - 1u)) + bytes + (PAGE_SIZE - 1u)) / PAGE_SIZE;
+    for (uint32_t i = 0; i < pages_n; i++)
+        paging_map_page_alloc(VBE_FB_VBASE + i * PAGE_SIZE, pa0 + i * PAGE_SIZE,
+                              PAGE_PRESENT | PAGE_WRITABLE);
+    fb_virt = (uint8_t *)(uintptr_t)(VBE_FB_VBASE + (phys & (PAGE_SIZE - 1u)));
 
     /*
      * Allocate the shadow buffer: one PMM page per framebuffer page, mapped

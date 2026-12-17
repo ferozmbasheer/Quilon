@@ -205,7 +205,9 @@ Debug recipe (serial log under UEFI):
 `qemu-system-x86_64 -machine q35 -m 4G -smp 4 -bios /usr/share/ovmf/OVMF.fd
 -cdrom quilon-live.iso -boot d -nic none -device VGA -display none -serial file:serial.log`
 
-### Gap 2 — Under UEFI nothing after the boot banner reaches the screen *(high)*
+### Gap 2 — ✓ fixed 2026-12-17 — Under UEFI nothing after the boot banner reaches the screen *(high)*
+
+> **Fixed; the likely cause below was wrong (timers work).** Real cause: OVMF's GOP framebuffer is at phys `0x80000000`, a *user-half* PDE. `vbe_init` identity-mapped it there, and process page directories share only PDE 0 and the kernel half, so the first `vbe_flush()` from a PIT tick under the shell's CR3 took a kernel page fault (panic only on serial). SeaBIOS framebuffers sit at `0xFD000000` (kernel half), which hid it. Now the kernel maps the framebuffer at `VBE_FB_VBASE` (0xE0000000) and uses `fb_virt` everywhere. hwsim reaches `quilon>` on screen. The IRQ0/IOAPIC and kernel-shell-flush stopgaps are not needed.
 
 **Symptom.** In hwsim screendumps taken at 25 s and 60 s (identical), the
 screen stops at `Kernel self-checks: type 'demo'...`. The `init:` line and the
