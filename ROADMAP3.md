@@ -308,7 +308,9 @@ duplicate the slurp loop, so merge them.
 **Verify.** A host test with a synthetic ELF whose segment lies beyond 256
 KB; `make luatest`, `make tcctest`, `make ktest`.
 
-### Gap 8 — ed gaps *(low)*
+### Gap 8 — ✓ fixed 2026-12-17 — ed gaps *(low)*
+
+> **Fixed:** `wq` (no space, as in GNU ed; `w q` still writes a file named `q`); Ctrl-C (ed ignores SIGINT, a 0x03 byte abandons the command or leaves text input, prints `?`, keeps the buffer); `g/re/cmd`, `v/re/cmd` (lines are selected with a flag bit in a per-line header, so they survive `s`, `d`, `m`); `u` (one level, deep-copy snapshot, kept only if the command changed the buffer, a second `u` redoes; one `u` undoes a whole `g`); `k`x / `'x` marks; `z[N]`; `!cmd` (`exec`+`wait` on Quilon via `-DQUILON`, `system()` on the host); no line-length limit (`read_line` grows; `s///` builds its result and replacement dynamically). `ed/main.c` was restructured around `do_line()`. Tests: 24 new cases in `tests/ed_test.sh`; `make edtest` now also exercises `g`, `u`, `k`/`'` and `wq` in the OS.
 
 - `wq` writes a file named `q` and doesn't quit (`w` takes the rest of the
   line as a filename). Treat a filename of exactly `q` after `w` as `w` then

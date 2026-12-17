@@ -90,8 +90,8 @@ luatest: check-toolchain
 # cat the file from the shell.  The edited text must appear twice (ed's `p` and
 # the shell's `cat`); the typed text differs from it, so echo can't fake it.
 edtest: check-toolchain
-	@SMOKE_KEYS='exec ed.elf edtest.txt\n{until:no such file}a\nED: hello\n.\ns/e/E/p\nw\nq\ncat edtest.txt\n' \
-	    SMOKE_SENTINEL='ED: hEllo' SMOKE_SENTINEL_COUNT=2 \
+	@SMOKE_KEYS='exec ed.elf edtest.txt\n{until:no such file}a\nED: hello\n.\ns/e/E/p\ng/ED/s/$$/ ok/\nu\nu\n1ka\n'"'"'ap\nwq\ncat edtest.txt\n' \
+	    SMOKE_SENTINEL='ED: hEllo ok' SMOKE_SENTINEL_COUNT=2 SMOKE_ALSO='ED: hEllo' SMOKE_ALSO_COUNT=3 \
 	    SMOKE_TIMEOUT=$${SMOKE_TIMEOUT:-90} ./tools/smoke_test.sh
 
 # Self-hosting (ROADMAP3 17.3): inside the VM, TinyCC (via the cc driver) compiles

@@ -103,6 +103,9 @@ hello.elf: hello.o link.ld
 %/main.o: %/main.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+# ed runs programs with exec()/wait() (no system() on Quilon).
+ed/main.o: CFLAGS += -DQUILON
+
 # ── Per-program link rule (generated for each discovered directory) ────────────
 # A program may also keep extra sources in <dir>/src/*.c (e.g. user/lua, a
 # vendored third-party tree); they are compiled with the same flags and linked in.
