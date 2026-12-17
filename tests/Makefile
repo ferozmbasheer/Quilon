@@ -62,7 +62,7 @@ USER_LIBC_INCLUDES = -I../user/libc/include
 # ── Test binaries ──────────────────────────────────────────────────────────
 
 BINDIR = bin
-TESTS  = $(BINDIR)/test_string $(BINDIR)/test_printf $(BINDIR)/test_pmm $(BINDIR)/test_paging $(BINDIR)/test_pit $(BINDIR)/test_usermode $(BINDIR)/test_syscall $(BINDIR)/test_vfs $(BINDIR)/test_fat16 $(BINDIR)/test_elf $(BINDIR)/test_process $(BINDIR)/test_signal $(BINDIR)/test_libc $(BINDIR)/test_pipe $(BINDIR)/test_initrd $(BINDIR)/test_vma $(BINDIR)/test_cow $(BINDIR)/test_pci $(BINDIR)/test_rtl8139 $(BINDIR)/test_net $(BINDIR)/test_dns $(BINDIR)/test_vbe $(BINDIR)/test_smp $(BINDIR)/test_ansi $(BINDIR)/test_psf $(BINDIR)/test_waitq $(BINDIR)/test_clone $(BINDIR)/test_mouse $(BINDIR)/test_gfx $(BINDIR)/test_wm $(BINDIR)/test_widgets $(BINDIR)/test_gterm $(BINDIR)/test_ata_dma $(BINDIR)/test_ext2 $(BINDIR)/test_addrspace $(BINDIR)/test_kbd $(BINDIR)/test_rtc $(BINDIR)/test_ed $(BINDIR)/test_ramdisk
+TESTS  = $(BINDIR)/test_string $(BINDIR)/test_printf $(BINDIR)/test_pmm $(BINDIR)/test_paging $(BINDIR)/test_pit $(BINDIR)/test_usermode $(BINDIR)/test_syscall $(BINDIR)/test_vfs $(BINDIR)/test_fat16 $(BINDIR)/test_elf $(BINDIR)/test_process $(BINDIR)/test_signal $(BINDIR)/test_libc $(BINDIR)/test_pipe $(BINDIR)/test_initrd $(BINDIR)/test_vma $(BINDIR)/test_cow $(BINDIR)/test_pci $(BINDIR)/test_rtl8139 $(BINDIR)/test_net $(BINDIR)/test_dns $(BINDIR)/test_vbe $(BINDIR)/test_smp $(BINDIR)/test_ansi $(BINDIR)/test_psf $(BINDIR)/test_waitq $(BINDIR)/test_clone $(BINDIR)/test_mouse $(BINDIR)/test_gfx $(BINDIR)/test_wm $(BINDIR)/test_widgets $(BINDIR)/test_gterm $(BINDIR)/test_ata_dma $(BINDIR)/test_ext2 $(BINDIR)/test_addrspace $(BINDIR)/test_kbd $(BINDIR)/test_rtc $(BINDIR)/test_ed $(BINDIR)/test_ramdisk $(BINDIR)/test_mbcopy
 
 .PHONY: all build run clean help
 
@@ -185,6 +185,10 @@ $(BINDIR)/test_ramdisk: test_ramdisk.c framework.h ../kernel/kernel/ramdisk.c \
 	$(CC) $(CFLAGS) $(KERNEL_INCLUDES) -o $@ \
 	    test_ramdisk.c ../kernel/kernel/ramdisk.c ../kernel/kernel/fat16.c \
 	    ../kernel/kernel/vfs.c $(LIBC_STRING)
+
+# mbcopy (Open Gaps gap 4): private copy of the Multiboot info.
+$(BINDIR)/test_mbcopy: test_mbcopy.c framework.h ../kernel/kernel/mbcopy.c $(LIBC_STRING)
+	$(CC) $(CFLAGS) $(KERNEL_INCLUDES) -o $@ test_mbcopy.c ../kernel/kernel/mbcopy.c $(LIBC_STRING)
 
 # ELF loader tests
 # elf.c's elf_validate() and elf_phdr() are pure parsing (no kernel asm, no

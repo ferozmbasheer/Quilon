@@ -234,7 +234,9 @@ if timers ever fail.
 
 > **Done:** `make hwsimtest` (`HWSIM=1 tools/smoke_test.sh`: q35 + OVMF, no IDE/NIC, serial added for the test only) requires the ring-3 banner and a 32 bpp framebuffer; it would have caught gaps 1 and 2. **Mode:** GRUB-on-UEFI ignores `gfxmode`/`gfxpayload` for Multiboot 1 (tried `keep`, mode lists, `text`, gfxterm) and handed over the firmware's 800x600 at a reported 24 bpp, which the kernel handles but libgfx/the WM do not (striped desktop). The kernel's Multiboot header now asks for 1280x800x32 (what BIOS GRUB already picked, so the WM tests' geometry is unchanged); under OVMF the desktop renders correctly. `tools/smoke_test.sh` gained `SMOKE_SHOT=f.ppm` (screendump). **Still open:** 24 bpp support in libgfx (a firmware without a 32 bpp mode), `HWSIM_RES=1920x1080` (needs gap 4), USB-only input, Ventoy in QEMU.
 
-### Gap 4 — Shadow buffer overflow for framebuffers over 4 MiB *(medium; listed as "first slice" in the order of work but not done)*
+### Gap 4 — ✓ fixed 2026-12-17 — Shadow buffer overflow for framebuffers over 4 MiB *(medium)*
+
+> **Fixed:** `vbe_fb_pages()` (pure, host-tested) sizes the shadow and the hardware mapping from `pitch*height`; modes over `VBE_MAX_FB_BYTES` (16 MiB) or with a 64-bit address are refused, `SHADOW_MAX_PAGES` is 4096 and the memset is clamped to the pages actually mapped. Verified by booting 1920x1080x32 under OVMF (desktop up). The Multiboot info is now copied into `.bss` (`mbcopy`, host-tested) first thing in `kernel_main`; `boot.S` identity-maps 16 MiB for that boot window, the kernel panics clearly if GRUB's info is above 16 MiB, and an initrd above the 4 MiB identity map is rejected with a message instead of faulting. Not done: the requested mode is fixed at 1280x800 in the Multiboot header, so `HWSIM_RES` only changes QEMU's default, not the mode.
 
 `vbe.c` caps `shadow_pages` at `SHADOW_MAX_PAGES` (1024) but still runs
 `memset(shadow_buf, 0, bytes)` over the full size (`vbe.c:464`), so writes

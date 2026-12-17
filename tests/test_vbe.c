@@ -231,6 +231,20 @@ static void test_shadow_vbase_above_kernel_heap(void)
               "VBE_SHADOW_VBASE is above the 4 MiB kernel window");
 }
 
+static void test_fb_pages(void)
+{
+    ASSERT_EQ((int)vbe_fb_pages(800u * 4u, 600u), 469, "800x600x32 = 469 pages");
+    ASSERT_EQ((int)vbe_fb_pages(1280u * 4u, 800u), 1000, "1280x800x32 = 1000 pages");
+    ASSERT_EQ((int)vbe_fb_pages(1920u * 4u, 1080u), 2025, "1920x1080x32 = 2025 pages (> the old 1024 cap)");
+    ASSERT_EQ((int)vbe_fb_pages(1, 1), 1, "partial page rounds up");
+    ASSERT_EQ((int)vbe_fb_pages(0, 600), 0, "zero pitch is refused");
+    ASSERT_EQ((int)vbe_fb_pages(800u * 4u, 0), 0, "zero height is refused");
+    ASSERT_EQ((int)vbe_fb_pages(4096u, 4096u), (int)VBE_MAX_FB_PAGES, "exactly 16 MiB is accepted");
+    ASSERT_EQ((int)vbe_fb_pages(4096u, 4097u), 0, "16 MiB + 1 row is refused");
+    ASSERT_EQ((int)vbe_fb_pages(3840u * 4u, 2160u), 0, "4K x 32 bpp (31.6 MiB) is refused");
+    ASSERT_EQ((int)vbe_fb_pages(0xFFFFFFFFu, 0xFFFFFFFFu), 0, "pitch*height overflow is refused");
+}
+
 /* -- Main -------------------------------------------------------------------- */
 
 int main(void)
@@ -254,5 +268,6 @@ int main(void)
     RUN_SUITE(test_shadow_larger_than_heap);
     RUN_SUITE(test_shadow_vbase_alignment);
     RUN_SUITE(test_shadow_vbase_above_kernel_heap);
+    RUN_SUITE(test_fb_pages);
     TEST_SUMMARY();
 }

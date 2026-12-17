@@ -57,7 +57,7 @@ static uint8_t *shadow_buf = NULL;
 static uint8_t *fb_virt = NULL;
 
 /* Physical page addresses of the shadow buffer (for SYS_GFX_MAP). */
-#define SHADOW_MAX_PAGES 1024u  /* covers up to 4 MiB shadow buffer */
+#define SHADOW_MAX_PAGES VBE_MAX_FB_PAGES  /* up to 16 MiB shadow buffer */
 static uint32_t shadow_phys[SHADOW_MAX_PAGES];
 static uint32_t shadow_npages = 0;
 
@@ -425,13 +425,20 @@ bool vbe_init(const vbe_info_t *info)
     if (info->width == 0 || info->height == 0) return false;
     if (info->type != 1) return false;  /* must be RGB, not indexed or EGA */
 
+    /* Size everything from pitch*height, and refuse what the fixed virtual
+     * windows (VBE_FB_VBASE / VBE_SHADOW_VBASE) cannot hold. */
+    uint32_t fb_pages = vbe_fb_pages(info->pitch, info->height);
+    if (fb_pages == 0 || info->addr > 0xFFFFFFFFull ||
+        info->pitch < info->width * (info->bpp >> 3u))
+        return false;
+
     vbe = *info;
 
     /*
-     * Map the framebuffer physical pages into the kernel virtual address
-     * space at the same address (identity mapping).  paging_map_page_alloc()
-     * allocates a page table if one does not already exist for the PD slot
-     * covering virt.  No PAGE_USER: framebuffer is kernel-only.
+     * Map the framebuffer physical pages at VBE_FB_VBASE (kernel half, so
+     * every address space shares it).  paging_map_page_alloc() allocates a
+     * page table if one does not already exist for the PD slot covering
+     * virt.  No PAGE_USER: framebuffer is kernel-only.
      */
     uint32_t phys  = (uint32_t)info->addr;
     uint32_t bytes = info->pitch * info->height;
@@ -449,8 +456,7 @@ bool vbe_init(const vbe_info_t *info)
      * process page directories inherit this mapping automatically.
      */
     {
-        uint32_t shadow_pages = (bytes + (PAGE_SIZE - 1u)) / PAGE_SIZE;
-        if (shadow_pages > SHADOW_MAX_PAGES) shadow_pages = SHADOW_MAX_PAGES;
+        uint32_t shadow_pages = fb_pages;      /* <= SHADOW_MAX_PAGES */
         uint32_t virt = VBE_SHADOW_VBASE;
         bool ok = true;
         for (uint32_t i = 0; i < shadow_pages; i++) {
@@ -469,7 +475,7 @@ bool vbe_init(const vbe_info_t *info)
         }
         if (ok) {
             shadow_buf = (uint8_t *)VBE_SHADOW_VBASE;
-            memset(shadow_buf, 0, bytes);
+            memset(shadow_buf, 0, (size_t)shadow_pages * PAGE_SIZE);
         }
     }
 

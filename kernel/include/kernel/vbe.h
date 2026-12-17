@@ -47,6 +47,24 @@
  * whatever physical address the firmware chose. */
 #define VBE_FB_VBASE     0xE0000000u
 
+/* Largest framebuffer (pitch * height) the kernel will drive: the shadow
+ * buffer and the hardware mapping are each limited to this many bytes
+ * (VBE_FB_VBASE and VBE_SHADOW_VBASE leave at least that much room).  A
+ * 1920x1080x32 screen is 7.9 MiB, 4K is 31.6 MiB (refused). */
+#define VBE_MAX_FB_BYTES   (16u * 1024u * 1024u)
+#define VBE_MAX_FB_PAGES   (VBE_MAX_FB_BYTES / 4096u)
+
+/* Number of 4 KiB pages needed for a framebuffer of pitch*height bytes, or 0
+ * if the mode is unusable (zero-sized, or larger than VBE_MAX_FB_BYTES).
+ * Pure, so the host tests can check the sizing without hardware. */
+static inline uint32_t vbe_fb_pages(uint32_t pitch, uint32_t height)
+{
+    uint64_t bytes = (uint64_t)pitch * height;
+    if (bytes == 0 || bytes > VBE_MAX_FB_BYTES)
+        return 0;
+    return (uint32_t)((bytes + 4095u) / 4096u);
+}
+
 /* -- Framebuffer geometry ------------------------------------------------ */
 
 typedef struct {

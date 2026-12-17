@@ -80,6 +80,14 @@ _start:
     /* 5. PD[0]: identity-map 0x00000000-0x003FFFFF (PS=1, W=1, P=1). */
     movl $0x00000083, (boot_pd - KERNEL_OFFSET)
 
+    /* 5b. PD[1..3]: identity-map 4-16 MiB too, for the boot window only.
+     *     GRUB may put the Multiboot info (and, under UEFI, a lot else) above
+     *     4 MiB; kernel_main copies what it needs (mbcopy) before
+     *     paging_initialize() replaces this directory.                       */
+    movl $0x00400083, (boot_pd - KERNEL_OFFSET + 1 * 4)
+    movl $0x00800083, (boot_pd - KERNEL_OFFSET + 2 * 4)
+    movl $0x00C00083, (boot_pd - KERNEL_OFFSET + 3 * 4)
+
     /* 6. PD[768]: map 0xC0000000-0xC03FFFFF -> phys 0x00000000 (kernel high). */
     movl $0x00000083, (boot_pd - KERNEL_OFFSET + KERNEL_PD_IDX * 4)
 

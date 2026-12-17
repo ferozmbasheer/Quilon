@@ -7,6 +7,7 @@
 #include <kernel/interrupts.h>
 #include <kernel/gdt.h>
 #include <kernel/multiboot.h>
+#include <kernel/mbcopy.h>
 #include <kernel/pmm.h>
 #include <kernel/paging.h>
 #include <kernel/kmalloc.h>
@@ -147,6 +148,13 @@ static boot_initrd_t init_initrd(const multiboot_info_t *mbi)
 	void    *addr = (void *)(uintptr_t)mod->mod_start;
 	uint32_t size = mod->mod_end - mod->mod_start;
 
+	/* The initrd (and the PSF font inside it) is read in place through the
+	 * identity map, which only covers the first 4 MiB. */
+	if (!mb_below(mod->mod_start, size, 4u * 1024u * 1024u)) {
+		r.bad_module = 2;
+		return r;
+	}
+
 	if (initrd_mount(&ctx, addr, size) != 0) {
 		r.bad_module = 1;
 		return r;
@@ -167,7 +175,9 @@ static boot_initrd_t init_initrd(const multiboot_info_t *mbi)
 
 static void report_initrd(const boot_initrd_t *r)
 {
-	if (r->bad_module)
+	if (r->bad_module == 2)
+		printf("initrd: module lies above the 4 MiB identity map\r\n");
+	else if (r->bad_module)
 		printf("initrd: module is not a valid initrd image\r\n");
 	if (!r->mounted)
 		return;
@@ -343,6 +353,12 @@ static void launch_user_shell(void)
 	__builtin_unreachable();
 }
 
+/* The kernel's private copy of GRUB's boot info (kernel/mbcopy.h). */
+static mbcopy_t boot_info;
+
+static const void *mb_identity_rd(uint32_t phys) { return (const void *)(uintptr_t)phys; }
+static uint32_t     mb_addr_of(const void *p)    { return (uint32_t)(uintptr_t)p; }
+
 void kernel_main(void) {
 	serial_initialize();
 	gdt_initialize();
@@ -355,7 +371,17 @@ void kernel_main(void) {
 	pit_initialize(100); /* 100 Hz  - 10 ms tick */
 	syscall_initialize();
 
-	multiboot_info_t *mbi = (multiboot_info_t *)multiboot_info_ptr;
+	/* GRUB's info lives wherever GRUB put it; only the first 16 MiB are mapped
+	 * this early, and the PMM would later hand its pages out.  Keep a copy. */
+	if (!mb_below(multiboot_info_ptr, sizeof(multiboot_info_t),
+	              MBCOPY_BOOT_MAP_LIMIT)) {
+		printf("boot: PANIC -- Multiboot info at 0x%x is above 16 MiB\r\n",
+		       (unsigned)multiboot_info_ptr);
+		for (;;) asm volatile("hlt");
+	}
+	mbcopy((const multiboot_info_t *)(uintptr_t)multiboot_info_ptr,
+	       &boot_info, mb_identity_rd, mb_addr_of);
+	multiboot_info_t *mbi = &boot_info.info;
 	pmm_initialize(mbi);
 	paging_initialize();
 	kmalloc_initialize();
