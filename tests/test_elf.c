@@ -436,6 +436,34 @@ static void test_two_phdrs(void)
  * main
  * =========================================================================== */
 
+static elf32_phdr_t seg(uint32_t off, uint32_t filesz, uint32_t vaddr, uint32_t memsz)
+{
+    elf32_phdr_t p;
+    memset(&p, 0, sizeof p);
+    p.p_type = PT_LOAD; p.p_offset = off; p.p_filesz = filesz; p.p_vaddr = vaddr; p.p_memsz = memsz;
+    return p;
+}
+
+static void test_segment_ok(void)
+{
+    elf32_phdr_t p = seg(0x1000, 0x2000, 0x400000, 0x3000);
+    ASSERT_EQ(elf_segment_ok(&p, 0x3000), 0, "segment inside the file");
+    p = seg(0x80000, 0x20000, 0x400000, 0x30000);
+    ASSERT_EQ(elf_segment_ok(&p, 0x100000), 0, "no 256 KiB limit: data at offset 512 KiB is fine");
+    p = seg(0x1000, 0x2000, 0x400000, 0x3000);
+    ASSERT_EQ(elf_segment_ok(&p, 0x2FFF), -1, "file bytes past end of file");
+    p = seg(0xFFFFF000u, 0x2000, 0x400000, 0x3000);
+    ASSERT_EQ(elf_segment_ok(&p, 0xFFFFFFFFu), -1, "offset + filesz wrap-around");
+    p = seg(0, 0x2000, 0x400000, 0x1000);
+    ASSERT_EQ(elf_segment_ok(&p, 0x10000), -1, "filesz larger than memsz");
+    p = seg(0, 0, 0xBFFFF000u, 0x2000);
+    ASSERT_EQ(elf_segment_ok(&p, 0x10), -1, "segment reaching the kernel half");
+    p = seg(0, 0, 0xFFFFF000u, 0x2000);
+    ASSERT_EQ(elf_segment_ok(&p, 0x10), -1, "vaddr + memsz wrap-around");
+    p = seg(0, 0, 0xBFFFF000u, 0x1000);
+    ASSERT_EQ(elf_segment_ok(&p, 0x10), 0, "last user page is allowed");
+}
+
 int main(void)
 {
     /* Struct size invariants */
@@ -493,5 +521,6 @@ int main(void)
     /* Multiple program headers */
     RUN_SUITE(test_two_phdrs);
 
+    RUN_SUITE(test_segment_ok);
     TEST_SUMMARY();
 }

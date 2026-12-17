@@ -284,7 +284,9 @@ remove `/SUB/NEW.TXT`; mkdir `/SUB/D2` and create inside it; check that the
 root listing has no names containing `/`. Add a ktest of the same thing.
 `make edtest` with `cd tcc` first.
 
-### Gap 7 — ELF loader reads at most 256 KB, and lua.elf is 285 KB *(medium)*
+### Gap 7 — ✓ fixed 2026-12-17 — ELF loader reads at most 256 KB, and lua.elf is 285 KB *(medium)*
+
+> **Fixed (the real fix, not just stripping).** `elf.c` reads only the ELF + program headers, then for each `PT_LOAD` page does `vfs_lseek` + `vfs_read` straight into the page through `kmap`; there is no size limit and no 256 KB heap allocation. `elf_load` and `elf_load_into_args` share `elf_open_header` / `elf_map_segments`. `elf_segment_ok` (host-tested) also rejects segments that wrap or reach the kernel half. Tests: host `test_segment_ok`; ktest `exec of an ELF with data past 256 KiB` (`user/bigelf`, 345 KB; fails on the old loader with "segment 0 extends past end of file").
 
 `elf.c` reads at most `ELF_MAX_SIZE` (256 KB) of the file into one `kmalloc`
 buffer. `lua.elf` is 285 KB on disk and works only because its loaded

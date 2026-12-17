@@ -119,6 +119,16 @@ int elf_validate(const uint8_t *buf, uint32_t size);
  */
 const elf32_phdr_t *elf_phdr(const uint8_t *buf, uint16_t i);
 
+/* Segments must lie entirely below this address (the kernel half starts here). */
+#define ELF_USER_LIMIT 0xC0000000u
+
+/*
+ * elf_segment_ok -- sanity-check one PT_LOAD header against the file size:
+ * p_filesz <= p_memsz, the file bytes lie inside the file (no 32-bit
+ * wrap-around), and the memory range lies inside user space.  0 if ok, -1 if not.
+ */
+int elf_segment_ok(const elf32_phdr_t *ph, uint32_t file_size);
+
 /*
  * elf_load -- load an ELF32 i386 executable from the VFS into virtual memory.
  *
@@ -132,7 +142,7 @@ const elf32_phdr_t *elf_phdr(const uint8_t *buf, uint16_t i);
  *
  * Algorithm:
  *   1. vfs_open(path) -- open the file.
- *   2. Read up to ELF_MAX_SIZE bytes into a heap buffer.
+ *   2. Read the ELF header and program headers (the file is not buffered whole).
  *   3. elf_validate() -- check magic, class, machine.
  *   4. For each PT_LOAD program header:
  *       a. page-align the virtual address range [p_vaddr, p_vaddr+p_memsz)

@@ -806,6 +806,16 @@ static void test_exec_args(void)
     report("exec passes argc/argv to the child", pid > 0 && code == 42);
 }
 
+/* Gap 7: the loader streams segments from the file; bigelf.elf has loaded data
+ * more than 300 KiB into the file (the old loader read at most 256 KiB). */
+static void test_big_elf(void)
+{
+    int pid = exec("bigelf.elf");
+    int code = -1;
+    if (pid > 0) wait(pid, &code);
+    report("exec of an ELF with data past 256 KiB", pid > 0 && code == 0);
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 2 && strcmp(argv[1], "--argv-child") == 0)
@@ -835,6 +845,7 @@ int main(int argc, char **argv)
     test_subdir_writes();
     test_fpu();
     test_exec_args();
+    test_big_elf();
 
     if (failures == 0) printf("KTEST: ALL PASS\r\n");
     else               printf("KTEST: %d FAILED\r\n", failures);
