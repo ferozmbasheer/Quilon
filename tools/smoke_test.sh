@@ -23,6 +23,11 @@
 #                   `make -C user ext2disk` (section 16.2)
 #   RAMROOT=1       boot quilon-live.iso with NO disk: the root filesystem is the
 #                   RAM disk module inside the ISO (ROADMAP3 19.2)
+#   HWSIM=1         like RAMROOT=1 but on the laptop-like machine of hwsim.sh:
+#                   q35 + OVMF (UEFI), no IDE/NIC, 4 GiB, 4 CPUs; only a serial
+#                   log is added so the result can be read (`make hwsimtest`,
+#                   ROADMAP3 19.4).  HWSIM_RES=WxH picks the VGA mode.
+#   SMOKE_SHOT=f.ppm  save a screendump to f.ppm when the sentinel is reached.
 #   SMOKE_KEYS      text to type into the shell once its prompt is up, via the
 #                   QEMU monitor (tools/qemu_type.py); "\n" is Enter.
 #                   e.g. SMOKE_KEYS='exec ktest.elf\n' SMOKE_SENTINEL='KTEST: ALL PASS'
@@ -61,6 +66,8 @@ FAIL_PATTERN="${FAIL_PATTERN:-PANIC|Kernel panic|Exception|Unhandled interrupt|T
 # Build the ISO and user disk (reuses the existing script chain).
 . ./config.sh
 RAMROOT="${RAMROOT:-0}"
+HWSIM="${HWSIM:-0}"
+[ "$HWSIM" = 1 ] && RAMROOT=1
 if [ "$RAMROOT" = 1 ]; then
     # Live image: root filesystem is a RAM disk module inside the ISO, and the
     # VM gets no disk at all (ROADMAP3 19.2).
@@ -82,6 +89,18 @@ trap 'rm -f "$LOG" "$MON"' EXIT
 fail() { cp "$LOG" "$FAIL_LOG" 2>/dev/null; echo "$1"; echo "smoke: full serial log kept in $FAIL_LOG"; exit 1; }
 
 QEMU="qemu-system-$(./target-triplet-to-arch.sh "$HOST")"
+if [ "$HWSIM" = 1 ]; then
+    # The 64-bit OVMF firmware needs the x86_64 binary (same as hwsim.sh).
+    QEMU=qemu-system-x86_64
+    BIOS=/usr/share/ovmf/OVMF.fd
+    [ -f "$BIOS" ] || BIOS=/usr/share/OVMF/OVMF_CODE_4M.fd
+    [ -f "$BIOS" ] || { echo "smoke: OVMF firmware not found"; exit 2; }
+    HW_RES="${HWSIM_RES:-}"
+    HW_VGA="-device VGA${HW_RES:+,xres=${HW_RES%x*},yres=${HW_RES#*x}}"
+    MACHINE_ARGS="-machine q35 -m 4G -smp 4 -bios $BIOS -nic none $HW_VGA"
+else
+    MACHINE_ARGS="-device rtl8139,netdev=net0 -netdev user,id=net0 -smp 2"
+fi
 command -v "$QEMU" >/dev/null 2>&1 || {
     echo "smoke: $QEMU not found on PATH"; exit 2; }
 command -v timeout >/dev/null 2>&1 || {
@@ -103,13 +122,20 @@ timeout "${SMOKE_TIMEOUT}" "$QEMU" \
     -boot order=d \
     -cdrom "$BOOT_ISO" \
     $DISK_ARGS \
-    -device rtl8139,netdev=net0 \
-    -netdev user,id=net0 \
-    -smp 2 \
+    $MACHINE_ARGS \
     -display none \
     -no-reboot \
     -serial "file:$LOG" &
 QEMU_PID=$!
+
+shot() {
+    [ -n "$SMOKE_SHOT" ] || return 0
+    echo "screendump $SMOKE_SHOT" | python3 -c "
+import socket,sys,time
+s=socket.socket(socket.AF_UNIX);s.connect('$MON');time.sleep(.3)
+s.send((sys.stdin.read()+'\\n').encode());time.sleep(1)" 2>/dev/null || true
+}
+SMOKE_SHOT="${SMOKE_SHOT:-}"
 
 # Stop early once the outcome is known -- the sentinel has appeared often
 # enough, or a crash marker has -- instead of always sitting out the timeout.
@@ -122,7 +148,7 @@ while kill -0 "$QEMU_PID" 2>/dev/null; do
     fi
     if [ "$SMOKE_EXPECT_EXIT" != 1 ] && [ -n "$SMOKE_SENTINEL" ] &&
        [ "$(grep -cF "$SMOKE_SENTINEL" "$LOG" 2>/dev/null || true)" -ge "$SMOKE_SENTINEL_COUNT" ]; then
-        sleep 1; kill "$QEMU_PID" 2>/dev/null; break
+        sleep 1; shot; kill "$QEMU_PID" 2>/dev/null; break
     fi
 done
 wait "$QEMU_PID"

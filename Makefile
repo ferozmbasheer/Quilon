@@ -21,7 +21,7 @@
 
 HOST ?= $(shell ./default-host.sh)
 
-.PHONY: all build headers iso disk ext2disk run smoke ktest luatest edtest tcctest wmtest kbdtest powertest termtest eventtest appstest test clean check-toolchain
+.PHONY: all build headers iso disk ext2disk run smoke ktest luatest edtest tcctest wmtest kbdtest powertest hwsimtest termtest eventtest appstest test clean check-toolchain
 
 all: build
 
@@ -66,6 +66,11 @@ run: check-toolchain
 # Boot the live ISO like a laptop: q35 + OVMF/UEFI, no IDE, no NIC, no serial (19.4).
 hwsim: check-toolchain
 	@./live_iso.sh >/dev/null && ./hwsim.sh
+
+# Headless UEFI boot of the live ISO on the hwsim machine (q35 + OVMF, no IDE/NIC):
+# requires the ring-3 shell banner (the root is the ramdisk: no disks exist) and a 32 bpp framebuffer (ROADMAP3 19.4).
+hwsimtest: check-toolchain
+	@HWSIM=1 SMOKE_ALSO='x32 framebuffer' SMOKE_TIMEOUT=$${SMOKE_TIMEOUT:-90} ./tools/smoke_test.sh
 
 smoke: check-toolchain
 	@./tools/smoke_test.sh

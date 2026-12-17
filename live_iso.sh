@@ -24,10 +24,9 @@ python3 tools/make_initrd.py $D/boot/initrd.img \
 cp "$ROOT_IMG" $D/boot/root.img
 
 cat > $D/boot/grub/grub.cfg << 'CFG'
-# Predictable video on real hardware (the firmware's native mode can be huge).
+# Video mode: the kernel's Multiboot header asks for 1280x800x32 (GRUB-on-UEFI
+# ignores gfxpayload for Multiboot 1, so the header is the only lever).
 insmod all_video
-set gfxmode=1024x768x32,800x600x32,auto
-set gfxpayload=keep
 set timeout=3
 set default=0
 menuentry "Quilon (live, RAM disk root)" {

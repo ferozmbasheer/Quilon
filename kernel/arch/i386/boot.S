@@ -26,9 +26,12 @@
 .long 0           # offset 24 -- bss_end_addr
 .long 0           # offset 28 -- entry_addr
 .long 0           # offset 32 -- mode_type: 0 = linear graphics
-.long 0           # offset 36 -- width:  0 = let GRUB pick any suitable mode
-.long 0           # offset 40 -- height: 0 = no preference
-.long 0           # offset 44 -- depth:  0 = no preference
+.long 1280        # offset 36 -- width:  asked for explicitly: GRUB-on-UEFI ignores
+                  #   `gfxpayload` for Multiboot 1 and otherwise hands over the
+                  #   firmware's 800x600 at a reported 24 bpp, but libgfx/the WM
+                  #   only draw 32 bpp.  BIOS GRUB already picked 1280x800.
+.long 800         # offset 40 -- height
+.long 32          # offset 44 -- depth
 
 # Reserve a stack for the initial thread.
 .section .bss

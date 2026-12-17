@@ -230,19 +230,9 @@ if timers ever fail.
 
 **Verify.** hwsim screendump shows the prompt; `make kbdtest` and `make smoke` still pass.
 
-### Gap 3 — `make hwsimtest` and the rest of 19.4 *(medium)*
+### Gap 3 — `make hwsimtest` and the rest of 19.4 *(medium)* — mostly fixed 2026-12-17
 
-- Add `make hwsimtest`: run `hwsim.sh` headless with `-serial file:` added
-  for the test only. The kernel already logs to serial, and an extra UART
-  doesn't change the "laptop-like" firmware path. Require the ring-3 banner
-  and `root: ... on ramdisk`. That would have caught gaps 1 and 2.
-- Investigate the mode: GRUB was asked for `1024x768x32,800x600x32,auto` but
-  the kernel got `800x600x24`. Either fix the gfxmode request (check
-  `videoinfo` in the GRUB shell under OVMF), or make sure the kernel and the
-  WM handle 24 bpp and `pitch` (see 19.7). Run `startx` under hwsim to see
-  whether the desktop renders at 24 bpp.
-- Not yet done: the `HWSIM_RES=1920x1080` run (it will hit the shadow-buffer
-  overflow in gap 4), USB-only input, and Ventoy in QEMU.
+> **Done:** `make hwsimtest` (`HWSIM=1 tools/smoke_test.sh`: q35 + OVMF, no IDE/NIC, serial added for the test only) requires the ring-3 banner and a 32 bpp framebuffer; it would have caught gaps 1 and 2. **Mode:** GRUB-on-UEFI ignores `gfxmode`/`gfxpayload` for Multiboot 1 (tried `keep`, mode lists, `text`, gfxterm) and handed over the firmware's 800x600 at a reported 24 bpp, which the kernel handles but libgfx/the WM do not (striped desktop). The kernel's Multiboot header now asks for 1280x800x32 (what BIOS GRUB already picked, so the WM tests' geometry is unchanged); under OVMF the desktop renders correctly. `tools/smoke_test.sh` gained `SMOKE_SHOT=f.ppm` (screendump). **Still open:** 24 bpp support in libgfx (a firmware without a 32 bpp mode), `HWSIM_RES=1920x1080` (needs gap 4), USB-only input, Ventoy in QEMU.
 
 ### Gap 4 — Shadow buffer overflow for framebuffers over 4 MiB *(medium; listed as "first slice" in the order of work but not done)*
 
